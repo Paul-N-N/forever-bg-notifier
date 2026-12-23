@@ -102,9 +102,21 @@ func TestWatcherE2E(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var picoCaptured []map[string]any
+	var picoToken string
+	picoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		picoCaptured = append(picoCaptured, body)
+		picoToken = r.Header.Get("X-FBN-Token")
+		w.WriteHeader(200)
+	}))
+	defer picoSrv.Close()
+
 	dir := t.TempDir()
 	cfg := &Config{
 		WebhookURL: srv.URL + "/hook", MentionUserID: "111222333",
+		PicoURL: picoSrv.URL + "/pop", PicoToken: "s3cr3t-token",
 		PollSeconds: 0.5, DeleteAfterPost: boolPtr(true),
 		configDir: dir,
 	}
@@ -135,6 +147,18 @@ func TestWatcherE2E(t *testing.T) {
 	if captured[0]["content"] != "<@111222333>" {
 		t.Fatalf("mention should come from config, got %v", captured[0]["content"])
 	}
+	if len(picoCaptured) != 1 {
+		t.Fatalf("expected 1 pico POST, got %d", len(picoCaptured))
+	}
+	if picoToken != "s3cr3t-token" {
+		t.Fatalf("pico token header wrong: %q", picoToken)
+	}
+	if picoCaptured[0]["map"] != "Darkspear Islands" || picoCaptured[0]["type"] != "pop" {
+		t.Fatalf("pico payload wrong: %+v", picoCaptured[0])
+	}
+	if _, leaked := picoCaptured[0]["content"]; leaked {
+		t.Fatalf("discord embed fields leaked into pico payload: %+v", picoCaptured[0])
+	}
 	if _, err := os.Stat(signal); !os.IsNotExist(err) {
 		t.Fatalf("signal file should be deleted")
 	}
@@ -147,5 +171,36 @@ func TestWatcherE2E(t *testing.T) {
 	}
 	if !strings.Contains(string(st), `"posted"`) {
 		t.Fatalf("status.json should record posted event: %s", st)
+	}
+}
+
+func TestSendPicoFailures(t *testing.T) {
+	// Unreachable pico: false, fast (connection refused).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	deadURL := srv.URL + "/pop"
+	srv.Close()
+	cfg := &Config{PicoURL: deadURL, PicoToken: "x"}
+	if sendPico(cfg, map[string]any{"type": "test"}) {
+		t.Fatal("sendPico to dead server returned true")
+	}
+	// No token configured: header absent.
+	var gotToken string
+	got := false
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-FBN-Token")
+		got = true
+		w.WriteHeader(204)
+	}))
+	defer srv2.Close()
+	cfg2 := &Config{PicoURL: srv2.URL + "/pop"}
+	if !sendPico(cfg2, map[string]any{"type": "test", "map": "Warsong Gulch"}) || !got {
+		t.Fatal("sendPico to live server failed")
+	}
+	if gotToken != "" {
+		t.Fatalf("unexpected token header with no token configured: %q", gotToken)
+	}
+	// Empty pico_url: false without any HTTP attempt.
+	if sendPico(&Config{}, map[string]any{"type": "test"}) {
+		t.Fatal("sendPico with empty pico_url returned true")
 	}
 }

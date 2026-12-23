@@ -44,10 +44,13 @@ type Config struct {
 	PollSeconds     float64 `json:"poll_seconds"`
 	DeleteAfterPost *bool   `json:"delete_after_post"`
 	DryRun          *bool   `json:"dry_run"`
+	PicoURL         string  `json:"pico_url,omitempty"`
+	PicoToken       string  `json:"pico_token,omitempty"`
 
 	configPath string
 	configDir  string
 	shotsDir   string
+	picoLast   string
 }
 
 func boolVal(p *bool, def bool) bool {
@@ -186,6 +189,8 @@ func writeStatus(cfg *Config, event, detail string) {
 		"mention_user_id_set":  isDigits(uid),
 		"companion_version":    companionVersion,
 		"dry_run":              boolVal(cfg.DryRun, false),
+		"pico_configured":      strings.TrimSpace(cfg.PicoURL) != "",
+		"pico_status":          cfg.picoLast,
 	}
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
@@ -358,6 +363,62 @@ func minFloat(a, b float64) float64 {
 	return b
 }
 
+// picoPayload is the subset of a signal sent to the Pico display.
+func picoPayload(payload map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"type", "map", "char", "waited", "expires", "queueType"} {
+		if v, ok := payload[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// sendPico POSTs a pop to the Pico's LAN HTTP server (plain HTTP, no
+// TLS -- the Pico clone's WiFi stack can't do HTTPS; LAN only). Short
+// retries; logs its own failure like sendDiscord. Caller decides
+// success logging.
+func sendPico(cfg *Config, payload map[string]any) bool {
+	url := strings.TrimSpace(cfg.PicoURL)
+	if url == "" {
+		return false
+	}
+	data, _ := json.Marshal(picoPayload(payload))
+	client := &http.Client{Timeout: 5 * time.Second}
+	var lastErr string
+	for attempt := 0; attempt < 2; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+		if err != nil {
+			lastErr = err.Error()
+			break
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "ForeverBGNotifier-companion/"+companionVersion)
+		if tok := strings.TrimSpace(cfg.PicoToken); tok != "" {
+			req.Header.Set("X-FBN-Token", tok)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err.Error()
+		} else {
+			detailBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return true
+			}
+			lastErr = fmt.Sprintf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(detailBytes)))
+			if resp.StatusCode < 500 {
+				break
+			}
+		}
+		if attempt == 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	errorf("Pico display post failed after retries: %s", lastErr)
+	return false
+}
+
 // ---------------------------------------------------------------- screenshots dir
 
 func findScreenshotsDir(cfg *Config) string {
@@ -527,6 +588,25 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 			raw, _ := json.Marshal(body)
 			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
 		}
+		// Pico display push: independent of the Discord outcome. A
+		// Pico failure never blocks Discord or the signal deletion.
+		if strings.TrimSpace(cfg.PicoURL) != "" {
+			if dryRun {
+				raw, _ := json.Marshal(picoPayload(payload))
+				fmt.Printf("[dry-run] would post to pico: %s\n", truncate(string(raw), 400))
+			} else if sendPico(cfg, payload) {
+				cfg.picoLast = "posted"
+				fmt.Printf("[%s] pico: posted %s to display\n", stamp, strField(payload, "map"))
+			} else {
+				cfg.picoLast = "failed"
+				warnf("pico post failed; leaving Discord/file handling unchanged")
+			}
+			ev := "post_failed"
+			if posted {
+				ev = "posted"
+			}
+			writeStatus(cfg, ev, fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map")))
+		}
 		if posted && boolVal(cfg.DeleteAfterPost, true) {
 			if err := os.Remove(p); err == nil {
 				fmt.Printf("[%s] posted to Discord and deleted %s\n", stamp, filepath.Base(p))
@@ -608,6 +688,11 @@ func printStatus(cfg *Config) int {
 		fmt.Printf("screenshots_dir: %s\n", shots)
 	} else {
 		fmt.Println("screenshots_dir: NOT FOUND (set screenshots_dir in config.json)")
+	}
+	if strings.TrimSpace(cfg.PicoURL) != "" {
+		fmt.Printf("pico_url: %s (token %s)\n", cfg.PicoURL, map[bool]string{true: "set", false: "not set"}[strings.TrimSpace(cfg.PicoToken) != ""])
+	} else {
+		fmt.Println("pico_url: not configured (optional Pico OLED display disabled)")
 	}
 	fmt.Printf("poll_seconds: %v  dry_run: %v  delete_after_post: %v\n",
 		cfg.PollSeconds, boolVal(cfg.DryRun, false), boolVal(cfg.DeleteAfterPost, true))
@@ -779,6 +864,7 @@ func run(args []string) int {
 	configFlag := fs.String("config", "", "path to config.json")
 	dryRunFlag := fs.Bool("dry-run", false, "decode and log, but do not post to Discord")
 	testDiscordFlag := fs.Bool("test-discord", false, "send one test ping to Discord and exit")
+	testPicoFlag := fs.Bool("test-pico", false, "send one test ping to the Pico display and exit")
 	statusFlag := fs.Bool("status", false, "print config/status summary and exit")
 	selfTestFlag := fs.Bool("self-test", false, "run the encode/decode fixture test and exit")
 	onceFlag := fs.Bool("once", false, "one scan pass and exit")
@@ -814,6 +900,20 @@ func run(args []string) int {
 		body := buildDiscordBody(map[string]any{"type": "test", "char": "companion"}, effUID, cfg)
 		if sendDiscord(effURL, body) {
 			fmt.Println("test ping sent")
+			return 0
+		}
+		fmt.Println("test ping FAILED (see above)")
+		return 1
+	}
+
+	if *testPicoFlag {
+		if strings.TrimSpace(cfg.PicoURL) == "" {
+			fmt.Fprintln(os.Stderr, "No pico_url configured. Set pico_url (and pico_token) in config.json.")
+			return 2
+		}
+		body := map[string]any{"type": "test", "map": "Warsong Gulch", "char": "Companion"}
+		if sendPico(cfg, body) {
+			fmt.Println("test ping sent to pico")
 			return 0
 		}
 		fmt.Println("test ping FAILED (see above)")
@@ -859,6 +959,9 @@ func run(args []string) int {
 	fmt.Printf("Watching %s every %gs (%s). Ctrl-C to stop.\n", shotsDir, poll, mode)
 	fmt.Printf("webhook: %s | mention_user_id: %s\n", obfuscateWebhook(cfg.WebhookURL),
 		valueOr(cfg.MentionUserID, "(not set)"))
+	if strings.TrimSpace(cfg.PicoURL) != "" {
+		fmt.Printf("pico: %s\n", cfg.PicoURL)
+	}
 	writeStatus(cfg, "startup", shotsDir)
 
 	sigCh := make(chan os.Signal, 1)

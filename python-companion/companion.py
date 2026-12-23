@@ -549,6 +549,8 @@ def write_status(cfg, event, detail=""):
         "webhook_reason": reason,
         "mention_user_id_set": bool(uid and uid.isdigit()),
         "dry_run": bool(cfg.get("dry_run")),
+        "pico_configured": bool(str(cfg.get("pico_url", "") or "").strip()),
+        "pico_status": cfg.get("_pico_status", ""),
     }
     try:
         _status_path(cfg).write_text(json.dumps(data, indent=2), encoding="utf-8")
@@ -661,6 +663,51 @@ def send_discord(webhook_url, body, retries=4):
             time.sleep(delay)
             delay = min(delay * 2, 30.0)
     error(f"Discord webhook failed after retries: {last_exc}")
+    return False
+
+
+def pico_payload(payload):
+    """Subset of a signal sent to the Pico display."""
+    return {k: payload[k] for k in
+            ("type", "map", "char", "waited", "expires", "queueType")
+            if k in (payload or {})}
+
+
+def send_pico(cfg, payload, retries=2):
+    """POST a pop to the Pico's LAN HTTP server (plain HTTP, no TLS --
+    the Pico clone's WiFi stack can't do HTTPS; LAN only). Short
+    retries; logs its own failure like send_discord."""
+    url = str(cfg.get("pico_url", "") or "").strip()
+    if not url:
+        return False
+    data = json.dumps(pico_payload(payload)).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": "ForeverBGNotifier-companion/1.0.0",
+    }
+    tok = str(cfg.get("pico_token", "") or "").strip()
+    if tok:
+        headers["X-FBN-Token"] = tok
+    last_exc = None
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=data, method="POST", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                if 200 <= resp.status < 300:
+                    return True
+                last_exc = f"HTTP {resp.status}"
+                if resp.status < 500:
+                    break
+        except urllib.error.HTTPError as e:
+            detail = e.read()[:300].decode("utf-8", "replace") if e.fp else ""
+            last_exc = f"HTTP {e.code} {detail}"
+            if e.code < 500:
+                break
+        except Exception as e:  # network hiccup: retry once
+            last_exc = str(e)
+        if attempt < retries - 1:
+            time.sleep(0.5)
+    error(f"Pico display post failed after retries: {last_exc}")
     return False
 
 
@@ -816,6 +863,21 @@ def scan_once(cfg, shots_dir: Path, seen: set, dry_run: bool):
                              f"{payload.get('type')} {payload.get('map', '')}")
         else:
             print("[dry-run] would post:", json.dumps(body)[:400])
+        # Pico display push: independent of the Discord outcome. A
+        # Pico failure never blocks Discord or the signal deletion.
+        if str(cfg.get("pico_url", "") or "").strip():
+            if dry_run:
+                print("[dry-run] would post to pico:",
+                      json.dumps(pico_payload(payload))[:400])
+            elif send_pico(cfg, payload):
+                cfg["_pico_status"] = "posted"
+                print(f"[{stamp}] pico: posted {payload.get('map', '')} to display")
+            else:
+                cfg["_pico_status"] = "failed"
+                warn("pico post failed; leaving Discord/file handling unchanged")
+            if not dry_run:
+                write_status(cfg, "posted" if posted else "post_failed",
+                             f"{payload.get('type')} {payload.get('map', '')}")
         if posted and cfg.get("delete_after_post", True):
             try:
                 p.unlink()
@@ -862,6 +924,12 @@ def print_status(cfg):
         print("Pillow: installed")
     except ImportError:
         print("Pillow: not installed (stdlib TGA fallback in use)")
+    pico_url = str(cfg.get("pico_url", "") or "").strip()
+    if pico_url:
+        tok = "set" if str(cfg.get("pico_token", "") or "").strip() else "not set"
+        print(f"pico_url: {pico_url} (token {tok})")
+    else:
+        print("pico_url: not configured (optional Pico OLED display disabled)")
     print(f"poll_seconds: {cfg.get('poll_seconds')}  dry_run: {cfg.get('dry_run')}  "
           f"delete_after_post: {cfg.get('delete_after_post')}")
     sp = _status_path(cfg)
@@ -947,8 +1015,49 @@ def self_test():
                 up.save(seam_path)
             got = decode_signal(load_gray(seam_path))
             assert got == raw, f"11.25px-pitch/seam decode failed: {got!r}"
+        # Pico push: local HTTP server captures the POST (localhost
+        # only); assert token header + payload subset, and that an
+        # unreachable pico returns False instead of raising.
+        import http.server
+        import threading
+        captured = {}
+
+        class _PicoHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                captured["body"] = json.loads(self.rfile.read(n))
+                captured["token"] = self.headers.get("X-FBN-Token")
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _PicoHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            pico_cfg = {
+                "pico_url": f"http://127.0.0.1:{srv.server_address[1]}/pop",
+                "pico_token": "s3cr3t-token",
+            }
+            assert send_pico(pico_cfg, {"type": "pop", "map": "Warsong Gulch",
+                                        "char": "Flano Wren", "waited": 754,
+                                        "expires": 84, "queueType": "BATTLEGROUND",
+                                        "content": "must not leak"}), \
+                "send_pico to local server failed"
+            assert captured.get("token") == "s3cr3t-token", captured
+            assert captured["body"]["map"] == "Warsong Gulch", captured
+            assert "content" not in captured["body"], captured
+            assert not send_pico({"pico_url": "http://127.0.0.1:1/pop"}, {"type": "test"}), \
+                "send_pico to dead port must return False"
+        finally:
+            srv.shutdown()
+            srv.server_close()
     print("self-test OK: encode -> TGA -> decode round-trips (incl. 66% scaled "
-          "grid); plain image rejected")
+          "grid); plain image rejected; pico push OK")
     return 0
 
 
@@ -963,6 +1072,8 @@ def main(argv=None):
                     help="decode and log, but do not post to Discord")
     ap.add_argument("--test-discord", action="store_true",
                     help="send one test ping to Discord and exit")
+    ap.add_argument("--test-pico", action="store_true",
+                    help="send one test ping to the Pico display and exit")
     ap.add_argument("--status", action="store_true",
                     help="print config/status summary (webhook obfuscated) and exit")
     ap.add_argument("--self-test", action="store_true",
@@ -999,6 +1110,16 @@ def main(argv=None):
         print("test ping sent" if ok else "test ping FAILED (see above)")
         return 0 if ok else 1
 
+    if args.test_pico:
+        if not str(cfg.get("pico_url", "") or "").strip():
+            print("No pico_url configured. Set pico_url (and pico_token) "
+                  "in config.json.", file=sys.stderr)
+            return 2
+        ok = send_pico(cfg, {"type": "test", "map": "Warsong Gulch",
+                             "char": "Companion"})
+        print("test ping sent to pico" if ok else "test ping FAILED (see above)")
+        return 0 if ok else 1
+
     shots_dir = find_screenshots_dir(cfg)
     if shots_dir is None:
         print("Could not find the WoW Forever Screenshots folder.\n"
@@ -1025,6 +1146,8 @@ def main(argv=None):
           f"({'DRY RUN' if dry_run else 'posting to Discord'}). Ctrl-C to stop.")
     print(f"webhook: {obfuscate_webhook(cfg.get('webhook_url', ''))} | "
           f"mention_user_id: {cfg.get('mention_user_id', '') or '(not set)'}")
+    if str(cfg.get("pico_url", "") or "").strip():
+        print(f"pico: {cfg.get('pico_url')}")
     write_status(cfg, "startup", str(shots_dir))
     try:
         while True:
