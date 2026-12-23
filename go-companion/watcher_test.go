@@ -207,3 +207,66 @@ func TestListImagesSkipsVanishedFiles(t *testing.T) {
 		t.Fatalf("listImages = %v, want only %s", got, keep)
 	}
 }
+
+// The display must not wait for Discord, and Discord retries must not
+// push the same pop to it again.
+func TestPicoPushIsPromptAndNotRepeated(t *testing.T) {
+	picoHit := make(chan map[string]any, 10)
+	pico := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		picoHit <- body
+	}))
+	defer pico.Close()
+	picoFirst := make(chan bool, 1)
+	calls := 0
+	discord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 { // hold Discord's answer until the Pico was reached
+			select {
+			case b := <-picoHit:
+				picoHit <- b
+				picoFirst <- true
+			case <-time.After(3 * time.Second):
+				picoFirst <- false
+			}
+		}
+		if calls <= 4 {
+			w.WriteHeader(500)
+			return
+		}
+		w.WriteHeader(204)
+	}))
+	defer discord.Close()
+
+	fastRetries(t)
+	dir := t.TempDir()
+	sig := writeSignal(t, dir, "sig.tga", 0)
+	cfg := &Config{WebhookURL: discord.URL, PicoURL: pico.URL, configDir: t.TempDir()}
+	seen := map[string]bool{}
+	scanOnce(cfg, dir, seen, false)
+	scanOnce(cfg, dir, seen, false)
+	if !<-picoFirst {
+		t.Error("the Pico push waited for Discord")
+	}
+	if exists(sig) {
+		t.Error("signal should be posted and deleted on the second scan")
+	}
+	if len(picoHit) != 1 {
+		t.Errorf("want 1 Pico push, got %d", len(picoHit))
+	}
+}
+
+func TestUnknownExpiryIsLeftOut(t *testing.T) {
+	path := writeSignal(t, t.TempDir(), "sig.tga", 30*time.Second)
+	unknown := map[string]any{"expires": 0.0}
+	adjustExpires(unknown, path)
+	if _, ok := unknown["expires"]; ok {
+		t.Errorf("0 from the game means unknown, got %v", unknown)
+	}
+	late := map[string]any{"expires": 10.0}
+	adjustExpires(late, path)
+	if late["expires"] != 0.0 {
+		t.Errorf("a pop past its window must be 0, got %v", late)
+	}
+}

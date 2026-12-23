@@ -88,10 +88,14 @@ configured `pico_url` (e.g. `http://192.168.1.50:8080/pop`) with an
 `404` (wrong path/method). The Pico shows map, waited time, and a
 locally ticking accept countdown from `expires`, then returns to idle
 after expiry + 10 s; `test` payloads show a TEST PING screen for 10 s.
+`expires` is the time left when the companion sends it: `0` means already
+expired, and it is left out when the game reported no usable value (the
+Pico then assumes 90 s).
 The link is **plain HTTP on the trusted LAN only** — the ESP8285-clone
 WiFi stack cannot do TLS reliably, and doesn't need to: the companion
-owns all internet traffic. The push is independent of Discord: a Pico
-failure logs a timestamped warning and never blocks the Discord post
+owns all internet traffic. The push is independent of Discord: it is sent
+at the same time, once per signal (Discord retries do not repeat it), and a
+Pico failure logs a timestamped warning and never blocks the Discord post
 or signal deletion. `--test-pico` sends one test push without Discord.
 
 ## Stack
@@ -132,7 +136,7 @@ the only channel out of the game; the companion owns all Discord I/O.
   and a real queue pop post to Discord within a few seconds, correct map,
   signal file deleted, own screenshots untouched
 - Fresh clone builds the Windows exe (`go build`) with no extra setup
-- Pico host tests green (`python3 pico/tests/test_pico.py`); on the
+- Pico host tests green (`test_pico.py`, `test_net.py` in `pico/tests/`); on the
   bench: WiFi join shows the IP, a token-authenticated POST (or
   `--test-pico`) lights the OLED, `/fbgn test` shows TEST PING,
   countdown expires back to idle

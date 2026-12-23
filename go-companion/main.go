@@ -568,10 +568,15 @@ func isFresh(path string) bool {
 }
 
 // adjustExpires takes the time since the screenshot off the accept
-// window, so a late ping doesn't overstate how long is left.
+// window, so a late ping doesn't overstate how long is left. The game
+// can report 0 for "unknown"; that is dropped, so 0 means expired.
 func adjustExpires(payload map[string]any, path string) {
 	expires, ok := payload["expires"].(float64)
 	age, ageOK := fileAge(path)
+	if ok && expires <= 0 {
+		delete(payload, "expires")
+		return
+	}
 	if !ok || !ageOK || age <= 0 {
 		return
 	}
@@ -618,48 +623,50 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 			strField(payload, "type"), strField(payload, "map"), strField(payload, "char"))
 		effURL, effUID := discordConfig(cfg)
 		body := buildDiscordBody(payload, effUID, cfg)
-		posted, retryable := false, false
-		if !dryRun {
-			okFmt, reason, _, _ := validateWebhook(effURL)
-			if strings.TrimSpace(effURL) == "" {
-				warnf("no webhook configured. Set webhook_url in config.json.")
-				writeStatus(cfg, "webhook_invalid", reason)
-			} else {
-				if !okFmt {
-					warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
-						reason, obfuscateWebhook(effURL))
-				}
-				posted, retryable = sendDiscord(effURL, body)
-				ev := "post_failed"
-				if posted {
-					ev = "posted"
-				}
-				writeStatus(cfg, ev, fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map")))
-			}
-		} else {
+		usePico := strings.TrimSpace(cfg.PicoURL) != ""
+		if dryRun {
 			raw, _ := json.Marshal(body)
 			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
-			continue // nothing was posted, so the file stays
-		}
-		// Pico display push: independent of the Discord outcome. A
-		// Pico failure never blocks Discord or the signal deletion.
-		if strings.TrimSpace(cfg.PicoURL) != "" {
-			if dryRun {
+			if usePico {
 				raw, _ := json.Marshal(picoPayload(payload))
 				fmt.Printf("[dry-run] would post to pico: %s\n", truncate(string(raw), 400))
-			} else if sendPico(cfg, payload) {
+			}
+			continue // nothing was posted, so the file stays
+		}
+		// The Pico push runs alongside Discord so neither delays the
+		// other, and only once per signal even if Discord is retried.
+		var picoDone chan bool
+		if picoKey := "pico|" + finalKey; usePico && !seen[picoKey] {
+			seen[picoKey] = true
+			picoDone = make(chan bool, 1)
+			go func() { picoDone <- sendPico(cfg, payload) }()
+		}
+		posted, retryable := false, false
+		event, detail := "post_failed", fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map"))
+		okFmt, reason, _, _ := validateWebhook(effURL)
+		if strings.TrimSpace(effURL) == "" {
+			warnf("no webhook configured. Set webhook_url in config.json.")
+			event, detail = "webhook_invalid", reason
+		} else {
+			if !okFmt {
+				warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
+					reason, obfuscateWebhook(effURL))
+			}
+			posted, retryable = sendDiscord(effURL, body)
+			if posted {
+				event = "posted"
+			}
+		}
+		if picoDone != nil {
+			if <-picoDone {
 				cfg.picoLast = "posted"
 				fmt.Printf("[%s] pico: posted %s to display\n", stamp, strField(payload, "map"))
 			} else {
 				cfg.picoLast = "failed"
 				warnf("pico post failed; leaving Discord/file handling unchanged")
 			}
-			ev := "post_failed"
-			if posted {
-				ev = "posted"
-			}
-			writeStatus(cfg, ev, fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map")))
 		}
+		writeStatus(cfg, event, detail)
 		if posted && boolVal(cfg.DeleteAfterPost, true) {
 			if err := os.Remove(p); err == nil {
 				fmt.Printf("[%s] posted to Discord and deleted %s\n", stamp, filepath.Base(p))
