@@ -1,0 +1,9 @@
+**/config.json
+**/status.json
+__pycache__/
+*.pyc
+.venv/
+dist/
+*.exe
+go-companion/forever-bg-notifier-companion
+go-companion/*.test

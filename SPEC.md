@@ -1,0 +1,101 @@
+# Spec — forever-bg-notifier
+
+Living spec (PRD+SRS in one): the source of truth agents and humans
+build against. Update it in the same change as any behaviour change.
+
+## Vision
+A phone ping the moment a battleground queue pops in WoW Forever, so the
+player can tab out or leave the room during a long queue instead of
+watching the screen.
+
+## Users & success
+A Forever player (typically DPS) who alt-tabs during queues. Success =
+the Discord ping (with @mention push) arrives within a few seconds of the
+pop, in windowed **and** fullscreen play, with the right map and waited
+time — and the player's own screenshots are never touched or uploaded.
+
+## Capabilities
+- Addon detects queue pops from `UPDATE_BATTLEFIELD_STATUS` ("queued" →
+  "confirm" transition) per battlefield slot; captures map name while
+  queued and waited time at confirm
+- In-game feedback on every pop: chat line + alert sound, regardless of
+  companion state
+- Signal transport: the addon paints a black/white bit strip in the top
+  rows of a screenshot (temporary TGA screenshot format, restored after)
+- Companion (Go or Python) watches the Screenshots folder, decodes the
+  strip, posts a Discord webhook message @mentioning the configured user
+  (map, character, waited, time-to-accept), and deletes the signal file
+- Config via local `config.json` (webhook URL, mention user ID,
+  screenshots dir, poll interval, delete-after-post); `--status`,
+  `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics in
+  both companions; timestamped `[warn]`/`[error]` log lines
+
+## Wire protocol (v1)
+Mirrored in `ForeverBGNotifier/Core.lua` (`Encode`), `go-companion/codec.go`,
+and `python-companion/companion.py`. Any change updates all three plus
+this spec in the same commit; a format change bumps `VERSION`.
+
+- Grid: rows of bits (`1` = white block, `0` = black) over a black
+  backing, drawn at nominal 4-unit blocks from the top-left corner.
+  `COLS` (grid width in blocks) is re-derived from the current client
+  size on every signal and clamped to 256–1200 — the grid is rebuilt
+  whenever window size/scale changes (monitor switch, resize,
+  fullscreen toggle).
+- Row 0: sync (16 bits, `1010101010110011`) + header (9 bytes) +
+  zero padding to `COLS`. Header bytes: `version<<4 | flags`,
+  `cols>>8`, `cols`, `dataRows`, `len>>8`, `len`, `payloadCRC16>>8`,
+  `payloadCRC16`, then `headerCRC8` over the first 8 header bytes.
+- Rows 1..N: payload bits, MSB-first, row-major, zero-padded to
+  `dataRows * COLS` bits. Limits: payload ≤ 512 bytes, rows ≤ 32.
+- CRC16: XMODEM (init `0xFFFF`, poly `0x1021`). CRC8: init `0x00`,
+  poly `0x07`, over the 8 header bytes.
+- Payload: UTF-8 JSON — `v` (protocol version), `type` (`"pop"` |
+  `"test"`), `map`, `char` (name + surname), `waited` (seconds queued),
+  `expires` (seconds to accept), `queueType` (diagnostic).
+- Rendered pitch varies with display: pitch ≈ `4 × screenshotHeight /
+  768` px at grid scale 1 (e.g. 11.25px at 3840×2160, cols 340).
+  Companion decoding crops the top-left 8192×512 grayscale, estimates
+  pitch from run lengths, sweeps pitches 0.8–16px (0.05 steps, offsets
+  0–6px), ranks candidates by (sync score, offset, pitch closeness) —
+  offset-first matters: alias pitches score 16/16 at wrong offsets and
+  must not starve the true pitch at (0,0) — then tries fixed-grid
+  sampling (header CRC + payload CRC validated). Fallback: run-length
+  following, immune to cumulative pitch drift, ignoring sub-0.4-block
+  runs (1px texture seams would otherwise shift every following bit).
+- A file whose sync matches (≥14/16) but fails CRC/decode is kept
+  untouched and logged as a warning — never posted, never deleted.
+
+## Stack
+WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows
+exe is the shipped binary); Python companion (stdlib, Pillow optional
+for speed/JPEG/PNG). No network in the addon — the screenshot strip is
+the only channel out of the game; the companion owns all Discord I/O.
+
+## Constraints & boundaries
+- Discord webhook URL and mention user ID live **only** in the
+  companion's `config.json`. The addon never stores them (they must not
+  sit in SavedVariables under WTF); on upgrade the addon clears any
+  legacy stored values it finds.
+- No credentials in git: `config.json`, `status.json`, and SavedVariables
+  are gitignored/untracked; only `config.example.json` (empty values)
+  and synthetic test webhooks are committed.
+- Forever queues are battlegrounds; a `confirm` transition is a pop.
+  There is no arena/skirmish queue to filter.
+- User's own screenshots are never read beyond the strip check, never
+  uploaded, never deleted; only valid signal files are deleted (after a
+  successful post, when `delete_after_post` is on).
+- Native screenshots stay on the PC; only decoded text is posted.
+- Windows exe is unsigned: first launch shows a SmartScreen prompt —
+  documented in README/QUICKSTART; downloads verified via SHA256SUMS.
+- Nothing prevents the ~30-minute AFK logout; the companion cannot keep
+  the client logged in.
+- If the client blocks screenshots in some situation, the player still
+  gets chat line + sound but no Discord ping.
+
+## Success criteria
+- `go test ./...` (in `go-companion/`) green; Python `--self-test` green
+  (incl. scaled-grid and 11.25px-pitch/seam regressions)
+- In-game manual verification (windowed **and** fullscreen): `/fbgn test`
+  and a real queue pop post to Discord within a few seconds, correct map,
+  signal file deleted, own screenshots untouched
+- Fresh clone builds the Windows exe (`go build`) with no extra setup

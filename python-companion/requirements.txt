@@ -1,0 +1,4 @@
+# Optional but recommended: fast JPEG/TGA decoding.
+# Without it the companion still works via its built-in TGA decoder
+# (the addon forces TGA for signal screenshots).
+Pillow>=10

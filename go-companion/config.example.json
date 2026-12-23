@@ -1,0 +1,8 @@
+{
+  "webhook_url": "https://discord.com/api/webhooks/CHANGE_ME",
+  "mention_user_id": "123456789012345678",
+  "screenshots_dir": "C:\\Program Files (x86)\\World of Warcraft\\_forever_\\Screenshots",
+  "poll_seconds": 1.0,
+  "delete_after_post": true,
+  "dry_run": false
+}

@@ -1,0 +1,9 @@
+## Interface: 16001
+## Title: Forever BG Notifier
+## Notes: Pings your phone (via the companion + Discord webhook) when a battleground queue pops.
+## Author: pnguyen
+## Version: 1.0.0
+## SavedVariablesPerCharacter: ForeverBGNotifierCharDB
+
+Core.lua
+Options.lua

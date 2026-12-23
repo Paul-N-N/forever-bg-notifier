@@ -1,0 +1,38 @@
+Forever BG Notifier -- companion quickstart
+===========================================
+
+1. Unzip this folder somewhere permanent (e.g. Documents\ForeverBGNotifier).
+2. Double-click forever-bg-notifier-companion.exe. On first run it will
+   ask for
+   - your Discord webhook URL  (Discord: Server Settings -> Integrations
+     -> Webhooks -> New Webhook -> choose a channel -> Copy Webhook URL)
+   - your Discord user ID      (Discord Settings -> Advanced -> Developer
+     Mode ON, then right-click your own name -> Copy User ID; Enter
+     skips it, but then pings may not push to your phone)
+   It auto-detects your WoW _forever_\Screenshots folder, saves
+   config.json next to the exe (contains your webhook secret -- treat
+   it like a password), sends a test ping to Discord, then keeps
+   watching. Leave this window/program running while you play.
+3. In WoW, type /fbgn test to verify end-to-end.
+
+Manual config: copy config.example.json to config.json and edit instead.
+Flags: --status (summary, webhook obfuscated), --test-discord,
+--dry-run, --once, --self-test, --config <path>.
+
+Prefer Python? The same config.json works with the Python companion in
+the repository (python-companion/companion.py).
+
+Notes:
+- The companion only reads the encoded strip in the top rows of new
+  screenshots, posts pop text to YOUR Discord webhook, and deletes
+  the signal screenshot. Your own screenshots are never touched or
+  uploaded.
+- WARNING -- Windows SmartScreen: this exe is unsigned (Publisher:
+  "Unknown publisher"), so on first launch Windows may show a blue
+  "Windows protected your PC" screen saying Microsoft Defender
+  SmartScreen prevented an unrecognized app from starting. That is
+  expected for any newly built unsigned binary; it does not mean the
+  file is malware. Before clicking "Run anyway", verify the download
+  against SHA256SUMS from the release page. If you are not comfortable
+  with that, build from source yourself (Go 1.22+: `go build`) or use
+  the Python companion instead.

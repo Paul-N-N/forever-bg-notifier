@@ -1,0 +1,891 @@
+// Forever BG Notifier companion (Go, stdlib only).
+//
+// Watches the WoW Forever Screenshots folder for signal screenshots
+// taken by the ForeverBGNotifier addon (a black/white strip encoded
+// in the top rows), decodes them, posts a Discord webhook message
+// @mentioning you, and deletes the signal file. Your own screenshots
+// are never touched: only files with a valid grid are decoded/deleted
+// (stale valid signals from previous sessions are cleaned up at
+// startup without posting).
+//
+// Usage:
+//
+//	forever-bg-notifier-companion              watch forever (first-run setup if unconfigured)
+//	forever-bg-notifier-companion --status     print config/status summary and exit
+//	forever-bg-notifier-companion --test-discord
+//	forever-bg-notifier-companion --self-test
+//	forever-bg-notifier-companion --once
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const companionVersion = "1.0.0"
+
+type Config struct {
+	WebhookURL      string  `json:"webhook_url"`
+	MentionUserID   string  `json:"mention_user_id"`
+	ScreenshotsDir  string  `json:"screenshots_dir,omitempty"`
+	PollSeconds     float64 `json:"poll_seconds"`
+	DeleteAfterPost *bool   `json:"delete_after_post"`
+	DryRun          *bool   `json:"dry_run"`
+
+	configPath string
+	configDir  string
+	shotsDir   string
+}
+
+func boolVal(p *bool, def bool) bool {
+	if p == nil {
+		return def
+	}
+	return *p
+}
+
+// warnf / errorf log to stderr with a [HH:MM:SS] timestamp prefix.
+func warnf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[%s] [warn] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+}
+
+func errorf(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "[%s] [error] %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, args...))
+}
+
+func defaultConfigPath(flagVal string) string {
+	if flagVal != "" {
+		return flagVal
+	}
+	if env := os.Getenv("FBN_CONFIG"); env != "" {
+		return env
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "config.json"
+	}
+	return filepath.Join(filepath.Dir(exe), "config.json")
+}
+
+func loadConfig(path string) (*Config, error) {
+	cfg := &Config{PollSeconds: 1.0, DeleteAfterPost: boolPtr(true)}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, cfg); err != nil {
+			return nil, fmt.Errorf("parsing %s: %w", path, err)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if v := os.Getenv("DISCORD_WEBHOOK_URL"); v != "" {
+		cfg.WebhookURL = v
+	}
+	if v := os.Getenv("DISCORD_USER_ID"); v != "" {
+		cfg.MentionUserID = v
+	}
+	if v := os.Getenv("SCREENSHOTS_DIR"); v != "" {
+		cfg.ScreenshotsDir = v
+	}
+	if cfg.PollSeconds == 0 {
+		cfg.PollSeconds = 1.0
+	}
+	cfg.configPath = path
+	cfg.configDir = filepath.Dir(path)
+	return cfg, nil
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+func saveConfig(cfg *Config) error {
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(cfg.configPath, append(raw, '\n'), 0600)
+}
+
+// ---------------------------------------------------------------- Discord config
+
+var webhookRe = regexp.MustCompile(`^https://(?:(?:canary|ptb)\.)?(?:discord|discordapp)\.com/api/webhooks/(\d+)/([\w-]+)$`)
+
+func validateWebhook(url string) (bool, string, string, string) {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return false, "not configured", "", ""
+	}
+	if strings.ContainsAny(url, " \t\r\n") {
+		return false, "contains whitespace", "", ""
+	}
+	m := webhookRe.FindStringSubmatch(url)
+	if m == nil {
+		return false, "expected https://discord.com/api/webhooks/<id>/<token>", "", ""
+	}
+	if len(m[2]) < 20 {
+		return false, "token looks too short", m[1], m[2]
+	}
+	return true, "format OK", m[1], m[2]
+}
+
+func obfuscateWebhook(url string) string {
+	_, _, id, token := validateWebhook(url)
+	if id != "" && token != "" {
+		return fmt.Sprintf("discord.com/api/webhooks/%s/••••%s", id, token[len(token)-4:])
+	}
+	if strings.TrimSpace(url) == "" {
+		return "(not configured)"
+	}
+	return "(malformed webhook URL)"
+}
+
+// discordConfig is the sole source of Discord settings: config.json.
+// The addon never sees the webhook (see Core.lua), so a payload can
+// never override these values.
+func discordConfig(cfg *Config) (string, string) {
+	return cfg.WebhookURL, strings.TrimSpace(cfg.MentionUserID)
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func statusPath(cfg *Config) string {
+	return filepath.Join(cfg.configDir, "status.json")
+}
+
+func writeStatus(cfg *Config, event, detail string) {
+	url, uid := discordConfig(cfg)
+	ok, reason, _, _ := validateWebhook(url)
+	data := map[string]any{
+		"updated_at":           time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		"event":                event,
+		"detail":               detail,
+		"watching":             cfg.shotsDir,
+		"webhook":              obfuscateWebhook(url),
+		"webhook_valid_format": ok,
+		"webhook_reason":       reason,
+		"mention_user_id_set":  isDigits(uid),
+		"companion_version":    companionVersion,
+		"dry_run":              boolVal(cfg.DryRun, false),
+	}
+	raw, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(statusPath(cfg), append(raw, '\n'), 0600)
+}
+
+// ---------------------------------------------------------------- Discord posting
+
+func fmtDuration(v any) (string, bool) {
+	var s int64
+	switch t := v.(type) {
+	case float64:
+		s = int64(t)
+	case string:
+		n, err := strconv.ParseInt(strings.TrimSpace(t), 10, 64)
+		if err != nil {
+			return "", false
+		}
+		s = n
+	default:
+		return "", false
+	}
+	if s < 0 {
+		return "", false
+	}
+	m, sec := s/60, s%60
+	if m > 0 {
+		return fmt.Sprintf("%d:%02d", m, sec), true
+	}
+	return fmt.Sprintf("%ds", sec), true
+}
+
+func strField(payload map[string]any, key string) string {
+	if s, ok := payload[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func buildDiscordBody(payload map[string]any, mentionUID string, cfg *Config) map[string]any {
+	ptype := strField(payload, "type")
+	if ptype == "" {
+		ptype = "pop"
+	}
+	char := strField(payload, "char")
+	if char == "" {
+		char = "Your character"
+	}
+	var title, desc string
+	var fields []map[string]any
+	if ptype == "test" {
+		title = "ForeverBGNotifier test"
+		desc = fmt.Sprintf("Signal received from %s. Your queue-pop pings are wired up.", char)
+		if cfg != nil {
+			url, uid := discordConfig(cfg)
+			ok, reason, _, _ := validateWebhook(url)
+			verdict := "format OK"
+			if !ok {
+				verdict = "WARNING: " + reason
+			}
+			fields = append(fields, map[string]any{
+				"name": "Webhook", "value": obfuscateWebhook(url) + " — " + verdict, "inline": false,
+			})
+			mentionVal := uid
+			if !isDigits(uid) {
+				mentionVal = "WARNING: not set — phone push may not happen"
+			}
+			fields = append(fields, map[string]any{
+				"name": "Mention user", "value": mentionVal, "inline": true,
+			})
+			if cfg.shotsDir != "" {
+				fields = append(fields, map[string]any{
+					"name": "Companion watching", "value": truncate(cfg.shotsDir, 200), "inline": false,
+				})
+			}
+		}
+	} else {
+		mapName := strField(payload, "map")
+		if mapName == "" {
+			mapName = "Battleground"
+		}
+		title = "Battleground queue popped!"
+		desc = fmt.Sprintf("%s — %s is ready to enter.", char, mapName)
+		fields = append(fields, map[string]any{
+			"name": "Map", "value": truncate(mapName, 200), "inline": true,
+		})
+		if w, ok := fmtDuration(payload["waited"]); ok {
+			fields = append(fields, map[string]any{"name": "Waited", "value": w, "inline": true})
+		}
+		if e, ok := fmtDuration(payload["expires"]); ok {
+			fields = append(fields, map[string]any{"name": "Accept within", "value": e, "inline": true})
+		}
+	}
+	embed := map[string]any{
+		"title":       title,
+		"description": truncate(desc, 400),
+		"color":       0xE8A33D,
+		"footer":      map[string]any{"text": "Forever BG Notifier"},
+		"timestamp":   time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+	}
+	if len(fields) > 0 {
+		embed["fields"] = fields
+	}
+	body := map[string]any{"embeds": []any{embed}}
+	if isDigits(strings.TrimSpace(mentionUID)) {
+		body["content"] = "<@" + strings.TrimSpace(mentionUID) + ">"
+		body["allowed_mentions"] = map[string]any{"users": []string{strings.TrimSpace(mentionUID)}}
+	} else {
+		body["allowed_mentions"] = map[string]any{"parse": []string{}}
+	}
+	return body
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
+
+func sendDiscord(webhookURL string, body map[string]any) bool {
+	data, _ := json.Marshal(body)
+	client := &http.Client{Timeout: 10 * time.Second}
+	delay := 1.0
+	var lastErr string
+	for attempt := 0; attempt < 4; attempt++ {
+		req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(data))
+		if err != nil {
+			lastErr = err.Error()
+			break
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "ForeverBGNotifier-companion/"+companionVersion)
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err.Error()
+		} else {
+			detailBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+			resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return true
+			}
+			lastErr = fmt.Sprintf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(detailBytes)))
+			if resp.StatusCode == 429 {
+				if ra := resp.Header.Get("Retry-After"); ra != "" {
+					if secs, perr := strconv.ParseFloat(ra, 64); perr == nil {
+						delay = minFloat(secs, 30)
+					}
+				}
+			} else if resp.StatusCode < 500 {
+				break
+			}
+		}
+		if attempt < 3 {
+			time.Sleep(time.Duration(delay * float64(time.Second)))
+			delay = minFloat(delay*2, 30)
+		}
+	}
+	errorf("Discord webhook failed after retries: %s", lastErr)
+	return false
+}
+
+func minFloat(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// ---------------------------------------------------------------- screenshots dir
+
+func findScreenshotsDir(cfg *Config) string {
+	var candidates []string
+	if cfg.ScreenshotsDir != "" {
+		candidates = append(candidates, expandPath(cfg.ScreenshotsDir))
+	}
+	if v := os.Getenv("SCREENSHOTS_DIR"); v != "" {
+		candidates = append(candidates, expandPath(v))
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "Documents", "World of Warcraft", "_forever_", "Screenshots"))
+	}
+	candidates = append(candidates,
+		"/mnt/c/Program Files (x86)/World of Warcraft/_forever_/Screenshots",
+		"/mnt/c/Program Files/World of Warcraft/_forever_/Screenshots",
+		filepath.Join(cfg.configDir, "..", "Screenshots"))
+	if pf := os.Getenv("ProgramFiles(x86)"); pf != "" {
+		candidates = append(candidates, filepath.Join(pf, "World of Warcraft", "_forever_", "Screenshots"))
+	}
+	if pf := os.Getenv("ProgramFiles"); pf != "" {
+		candidates = append(candidates, filepath.Join(pf, "World of Warcraft", "_forever_", "Screenshots"))
+	}
+	if up := os.Getenv("USERPROFILE"); up != "" {
+		candidates = append(candidates,
+			filepath.Join(up, "Documents", "World of Warcraft", "_forever_", "Screenshots"))
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if st, err := os.Stat(c); err == nil && st.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func expandPath(p string) string {
+	p = os.ExpandEnv(p)
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+// ---------------------------------------------------------------- watcher
+
+var imageSuffixes = map[string]bool{".tga": true, ".jpg": true, ".jpeg": true, ".png": true}
+
+func fileKey(path string) (string, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return "", false
+	}
+	return fmt.Sprintf("%s|%d|%d", filepath.Base(path), st.Size(), st.ModTime().UnixNano()), true
+}
+
+func waitStable(path string) (string, bool) {
+	deadline := time.Now().Add(6 * time.Second)
+	last, ok := fileKey(path)
+	if !ok {
+		return "", false
+	}
+	stableSince := time.Now()
+	for time.Now().Before(deadline) {
+		time.Sleep(200 * time.Millisecond)
+		cur, ok := fileKey(path)
+		if !ok {
+			return "", false
+		}
+		if cur != last {
+			last = cur
+			stableSince = time.Now()
+		} else if time.Since(stableSince) >= 600*time.Millisecond {
+			return last, true
+		}
+	}
+	return last, true
+}
+
+func listImages(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if imageSuffixes[strings.ToLower(filepath.Ext(e.Name()))] {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		si, _ := os.Stat(paths[i])
+		sj, _ := os.Stat(paths[j])
+		return si.ModTime().Before(sj.ModTime())
+	})
+	return paths
+}
+
+func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
+	cfg.shotsDir = shotsDir
+	for _, p := range listImages(shotsDir) {
+		key, ok := fileKey(p)
+		if !ok || seen[key] {
+			continue
+		}
+		seen[key] = true
+		finalKey, ok := waitStable(p)
+		if !ok {
+			continue
+		}
+		seen[finalKey] = true
+		img, err := loadGray(p)
+		var payloadBytes []byte
+		var diag Diag
+		if err != nil {
+			warnf("%s: could not decode (%v)", filepath.Base(p), err)
+		} else if img != nil {
+			payloadBytes, diag = decodeSignalDiag(img)
+		}
+		if len(payloadBytes) == 0 {
+			if diag.Sync >= 14 {
+				warnf("%s: looks like a ForeverBGNotifier signal (sync %d/16 at block=%vpx offset=(%d,%d)) but failed CRC/decode -- file kept.",
+					filepath.Base(p), diag.Sync, diag.Block, diag.OffsetX, diag.OffsetY)
+				writeStatus(cfg, "decode_failed", filepath.Base(p))
+			}
+			continue
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(payloadBytes, &payload); err != nil {
+			warnf("%s: signal payload is not JSON, ignoring", filepath.Base(p))
+			continue
+		}
+		stamp := time.Now().Format("15:04:05")
+		fmt.Printf("[%s] signal in %s: %s %s (%s)\n", stamp, filepath.Base(p),
+			strField(payload, "type"), strField(payload, "map"), strField(payload, "char"))
+		effURL, effUID := discordConfig(cfg)
+		body := buildDiscordBody(payload, effUID, cfg)
+		posted := true
+		if !dryRun {
+			okFmt, reason, _, _ := validateWebhook(effURL)
+			if strings.TrimSpace(effURL) == "" {
+				warnf("no webhook configured. Set webhook_url in config.json.")
+				writeStatus(cfg, "webhook_invalid", reason)
+				posted = false
+			} else {
+				if !okFmt {
+					warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
+						reason, obfuscateWebhook(effURL))
+				}
+				posted = sendDiscord(effURL, body)
+				ev := "post_failed"
+				if posted {
+					ev = "posted"
+				}
+				writeStatus(cfg, ev, fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map")))
+			}
+		} else {
+			raw, _ := json.Marshal(body)
+			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
+		}
+		if posted && boolVal(cfg.DeleteAfterPost, true) {
+			if err := os.Remove(p); err == nil {
+				fmt.Printf("[%s] posted to Discord and deleted %s\n", stamp, filepath.Base(p))
+			} else {
+				warnf("posted but could not delete %s: %v", filepath.Base(p), err)
+			}
+		} else if posted {
+			fmt.Printf("[%s] posted to Discord (keeping %s)\n", stamp, filepath.Base(p))
+		} else {
+			warnf("post failed; leaving %s in place (ignored this run)", filepath.Base(p))
+		}
+	}
+}
+
+func baseline(dir string) map[string]bool {
+	seen := map[string]bool{}
+	for _, p := range listImages(dir) {
+		if k, ok := fileKey(p); ok {
+			seen[k] = true
+		}
+	}
+	return seen
+}
+
+// cleanupStaleSignals deletes valid signal screenshots left over from
+// previous sessions (companion was not running) without posting them.
+func cleanupStaleSignals(dir string) int {
+	var tgas []string
+	for _, p := range listImages(dir) {
+		if strings.EqualFold(filepath.Ext(p), ".tga") {
+			tgas = append(tgas, p)
+		}
+	}
+	// newest first, cap the work
+	sort.Slice(tgas, func(i, j int) bool {
+		si, _ := os.Stat(tgas[i])
+		sj, _ := os.Stat(tgas[j])
+		return si.ModTime().After(sj.ModTime())
+	})
+	if len(tgas) > 20 {
+		tgas = tgas[:20]
+	}
+	n := 0
+	for _, p := range tgas {
+		img, err := loadGray(p)
+		if err != nil || img == nil {
+			continue
+		}
+		if payload := decodeSignal(img); len(payload) > 0 {
+			if err := os.Remove(p); err == nil {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// ---------------------------------------------------------------- status / setup
+
+func printStatus(cfg *Config) int {
+	url := cfg.WebhookURL
+	uid := strings.TrimSpace(cfg.MentionUserID)
+	ok, reason, _, _ := validateWebhook(url)
+	shots := findScreenshotsDir(cfg)
+	fmt.Printf("webhook_url: %s\n", obfuscateWebhook(url))
+	if ok {
+		fmt.Println("webhook format: OK")
+	} else {
+		fmt.Printf("webhook format: WARNING: %s\n", reason)
+	}
+	if isDigits(uid) {
+		fmt.Printf("mention_user_id: %s\n", uid)
+	} else if uid != "" {
+		fmt.Printf("mention_user_id: WARNING not numeric: %q\n", uid)
+	} else {
+		fmt.Println("mention_user_id: WARNING not set -- phone push may not happen")
+	}
+	if shots != "" {
+		fmt.Printf("screenshots_dir: %s\n", shots)
+	} else {
+		fmt.Println("screenshots_dir: NOT FOUND (set screenshots_dir in config.json)")
+	}
+	fmt.Printf("poll_seconds: %v  dry_run: %v  delete_after_post: %v\n",
+		cfg.PollSeconds, boolVal(cfg.DryRun, false), boolVal(cfg.DeleteAfterPost, true))
+	sp := statusPath(cfg)
+	if raw, err := os.ReadFile(sp); err == nil {
+		var last map[string]any
+		if json.Unmarshal(raw, &last) == nil {
+			fmt.Printf("last heartbeat (%s): [%v] %v %v\n", filepath.Base(sp),
+				last["updated_at"], last["event"], last["detail"])
+		}
+	} else {
+		fmt.Printf("last heartbeat: none yet (written to %s on startup/post)\n", sp)
+	}
+	fmt.Println("note: webhook_url/mention_user_id come only from config.json; the addon never stores Discord settings.")
+	if ok && shots != "" {
+		return 0
+	}
+	return 2
+}
+
+func isTTY() bool {
+	st, err := os.Stdin.Stat()
+	return err == nil && st.Mode()&os.ModeCharDevice != 0
+}
+
+// runSetupWizard prompts for webhook/user/screenshots dir, writes the
+// config, and sends a test ping. Returns true if it ran.
+func runSetupWizard(cfg *Config) bool {
+	if !isTTY() {
+		return false
+	}
+	r := bufio.NewReader(os.Stdin)
+	read := func() string {
+		line, _ := r.ReadString('\n')
+		return strings.TrimSpace(line)
+	}
+	fmt.Println("Forever BG Notifier — first-run setup")
+	fmt.Println("Paste your Discord webhook URL (Discord: Server Settings -> Integrations -> Webhooks -> New Webhook -> Copy URL).")
+	var url string
+	for attempts := 0; attempts < 3; attempts++ {
+		fmt.Print("Webhook URL: ")
+		url = read()
+		if ok, reason, _, _ := validateWebhook(url); ok {
+			break
+		} else {
+			fmt.Printf("Warning: %s. Try again (Ctrl-C to abort).\n", reason)
+		}
+	}
+	if url == "" {
+		fmt.Println("No webhook entered; aborting setup.")
+		return false
+	}
+	cfg.WebhookURL = url
+	fmt.Print("Your Discord user ID (Enter to skip): ")
+	if id := read(); id != "" {
+		if !isDigits(id) {
+			fmt.Println("Warning: not numeric; saving anyway, mention may not work.")
+		}
+		cfg.MentionUserID = id
+	}
+	if found := findScreenshotsDir(cfg); found != "" {
+		fmt.Printf("Screenshots folder auto-detected: %s\n", found)
+		cfg.ScreenshotsDir = found
+	} else {
+		fmt.Print("Path to the WoW _forever_\\Screenshots folder: ")
+		cfg.ScreenshotsDir = read()
+	}
+	if err := saveConfig(cfg); err != nil {
+		errorf("Could not write %s: %v", cfg.configPath, err)
+		return false
+	}
+	fmt.Printf("Saved %s\nwebhook: %s\n", cfg.configPath, obfuscateWebhook(cfg.WebhookURL))
+	cfg.shotsDir = cfg.ScreenshotsDir
+	body := buildDiscordBody(map[string]any{"type": "test", "char": "companion"}, cfg.MentionUserID, cfg)
+	if sendDiscord(cfg.WebhookURL, body) {
+		fmt.Println("Test ping sent — check Discord. Setup complete; starting watcher.")
+	} else {
+		fmt.Println("Test ping FAILED (see above). Setup saved anyway; fix the webhook and restart.")
+	}
+	return true
+}
+
+// ---------------------------------------------------------------- self-test
+
+func selfTest() int {
+	payload := map[string]any{
+		"v": 1, "type": "pop", "map": "Warsong Gulch",
+		"char": "Flano Wren", "waited": 754, "expires": 84,
+	}
+	raw, _ := json.Marshal(payload)
+	// round-trip at 2px blocks via TGA file
+	rows, err := encodeRows(raw, 960)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	dir, err := os.MkdirTemp("", "fbn-selftest-*")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "WoW_test.tga")
+	if err := os.WriteFile(path, renderTGA(rows, 2), 0600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	img, err := loadGray(path)
+	if err != nil || decodeSignal(img) == nil || !bytes.Equal(decodeSignal(img), raw) {
+		fmt.Fprintln(os.Stderr, "round-trip mismatch")
+		return 1
+	}
+	// plain image must not decode
+	plain := filepath.Join(dir, "plain.tga")
+	if err := os.WriteFile(plain, renderTGA([][]uint8{make([]uint8, 300), make([]uint8, 300)}, 2), 0600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	pimg, _ := loadGray(plain)
+	if p, diag := decodeSignalDiag(pimg); p != nil || diag.Sync >= 14 {
+		fmt.Fprintf(os.Stderr, "false positive on plain image (diag=%+v)\n", diag)
+		return 1
+	}
+	// scaled grid: render at 4px, downscale to 66% (monitor-switch mode)
+	big := decodeTGA(renderTGA(mustEncode(raw, 960), 4))
+	scaled := scaleGrayBilinear(big, 0.66)
+	if got := decodeSignal(scaled); !bytes.Equal(got, raw) {
+		fmt.Fprintf(os.Stderr, "scaled-grid decode failed: %q\n", got)
+		return 1
+	}
+	// webhook validation / obfuscation / config sourcing
+	goodURL := "https://discord.com/api/webhooks/123456789012345678/AbCDefGhIjKlMnOpQrStUvWx"
+	if ok, _, id, _ := validateWebhook(goodURL); !ok || id != "123456789012345678" {
+		fmt.Fprintln(os.Stderr, "valid webhook rejected")
+		return 1
+	}
+	if obf := obfuscateWebhook(goodURL); strings.Contains(obf, "AbCDefGhIjKlMnOpQrStUvWx") || !strings.HasSuffix(obf, "••••UvWx") {
+		fmt.Fprintf(os.Stderr, "obfuscation wrong: %s\n", obf)
+		return 1
+	}
+	for _, bad := range []string{"http://discord.com/api/webhooks/1/x", "https://discord.com/api/webhooks/abc/x", "", goodURL + " has spaces"} {
+		if ok, _, _, _ := validateWebhook(bad); ok {
+			fmt.Fprintf(os.Stderr, "malformed webhook accepted: %q\n", bad)
+			return 1
+		}
+	}
+	cfg0 := &Config{WebhookURL: goodURL, MentionUserID: "111222333"}
+	url, uid := discordConfig(cfg0)
+	if url != goodURL || uid != "111222333" {
+		fmt.Fprintln(os.Stderr, "config webhook/user not returned by discordConfig")
+		return 1
+	}
+	fmt.Println("self-test OK: encode -> TGA -> decode round-trips (incl. 66% scaled grid); plain image rejected; webhook checks pass")
+	return 0
+}
+
+func mustEncode(payload []byte, cols int) [][]uint8 {
+	rows, err := encodeRows(payload, cols)
+	if err != nil {
+		panic(err)
+	}
+	return rows
+}
+
+// ---------------------------------------------------------------- main
+
+func run(args []string) int {
+	fs := flag.NewFlagSet("forever-bg-notifier-companion", flag.ContinueOnError)
+	configFlag := fs.String("config", "", "path to config.json")
+	dryRunFlag := fs.Bool("dry-run", false, "decode and log, but do not post to Discord")
+	testDiscordFlag := fs.Bool("test-discord", false, "send one test ping to Discord and exit")
+	statusFlag := fs.Bool("status", false, "print config/status summary and exit")
+	selfTestFlag := fs.Bool("self-test", false, "run the encode/decode fixture test and exit")
+	onceFlag := fs.Bool("once", false, "one scan pass and exit")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *selfTestFlag {
+		return selfTest()
+	}
+	cfgPath := defaultConfigPath(*configFlag)
+	cfg, err := loadConfig(cfgPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	dryRun := *dryRunFlag || boolVal(cfg.DryRun, false)
+
+	if *statusFlag {
+		return printStatus(cfg)
+	}
+	if *testDiscordFlag {
+		effURL, effUID := discordConfig(cfg)
+		if strings.TrimSpace(effURL) == "" {
+			fmt.Fprintln(os.Stderr, "No webhook configured. Set webhook_url in config.json.")
+			return 2
+		}
+		if ok, reason, _, _ := validateWebhook(effURL); !ok {
+			fmt.Printf("Warning: webhook looks malformed: %s (%s); attempting anyway.\n", reason, obfuscateWebhook(effURL))
+		}
+		if shots := findScreenshotsDir(cfg); shots != "" {
+			cfg.shotsDir = shots
+		}
+		body := buildDiscordBody(map[string]any{"type": "test", "char": "companion"}, effUID, cfg)
+		if sendDiscord(effURL, body) {
+			fmt.Println("test ping sent")
+			return 0
+		}
+		fmt.Println("test ping FAILED (see above)")
+		return 1
+	}
+
+	// First-run setup wizard (watch mode only, interactive terminal).
+	if !dryRun && !*onceFlag {
+		if ok, _, _, _ := validateWebhook(cfg.WebhookURL); !ok {
+			runSetupWizard(cfg)
+		}
+	}
+
+	shotsDir := findScreenshotsDir(cfg)
+	if shotsDir == "" {
+		fmt.Fprintln(os.Stderr, "Could not find the WoW Forever Screenshots folder.")
+		fmt.Fprintln(os.Stderr, "Set screenshots_dir in config.json to e.g.")
+		fmt.Fprintln(os.Stderr, `  Windows: C:\Program Files (x86)\World of Warcraft\_forever_\Screenshots`)
+		fmt.Fprintln(os.Stderr, "  WSL:     /mnt/c/Program Files (x86)/World of Warcraft/_forever_/Screenshots")
+		return 2
+	}
+	cfg.shotsDir = shotsDir
+	if !dryRun {
+		if ok, reason, _, _ := validateWebhook(cfg.WebhookURL); !ok {
+			warnf("config webhook_url: %s (%s). Continuing anyway; fix webhook_url in config.json for pings to post.",
+				reason, obfuscateWebhook(cfg.WebhookURL))
+		}
+		if !isDigits(strings.TrimSpace(cfg.MentionUserID)) {
+			warnf("mention_user_id not set/invalid -- pings will post without @mention and may not push to your phone.")
+		}
+	}
+
+	if n := cleanupStaleSignals(shotsDir); n > 0 {
+		fmt.Printf("Cleaned up %d stale signal screenshot(s) from previous sessions.\n", n)
+	}
+
+	poll := cfg.PollSeconds
+	seen := baseline(shotsDir)
+	mode := "posting to Discord"
+	if dryRun {
+		mode = "DRY RUN"
+	}
+	fmt.Printf("Watching %s every %gs (%s). Ctrl-C to stop.\n", shotsDir, poll, mode)
+	fmt.Printf("webhook: %s | mention_user_id: %s\n", obfuscateWebhook(cfg.WebhookURL),
+		valueOr(cfg.MentionUserID, "(not set)"))
+	writeStatus(cfg, "startup", shotsDir)
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt)
+	go func() {
+		<-sigCh
+		fmt.Println("\nStopped.")
+		os.Exit(0)
+	}()
+
+	for {
+		scanOnce(cfg, shotsDir, seen, dryRun)
+		if *onceFlag {
+			break
+		}
+		time.Sleep(time.Duration(poll * float64(time.Second)))
+	}
+	return 0
+}
+
+func valueOr(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
