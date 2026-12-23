@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from lib.state import PopState, fmt_duration, wrap_words  # noqa: E402
 from lib.http_server import handle_request  # noqa: E402
+from lib.net_link import request_complete  # noqa: E402
 
 
 def test_fmt_and_wrap():
@@ -153,10 +154,23 @@ def test_display_wrapper():
     d2.show(["anything"])  # must not raise
 
 
+def test_request_complete():
+    body = b'{"type":"pop"}'
+    full = (b"POST /pop HTTP/1.0\r\nContent-Length: " +
+            str(len(body)).encode() + b"\r\n\r\n" + body)
+    assert request_complete(full)
+    assert not request_complete(full[:10])          # headers partial
+    assert not request_complete(full[:-2])          # body partial
+    assert request_complete(b"GET / HTTP/1.0\r\n\r\n")  # no body
+    assert not request_complete(b"garbage")
+    assert request_complete(full.decode())          # str accepted
+
+
 if __name__ == "__main__":
     test_fmt_and_wrap()
     test_state_pop_lifecycle()
     test_state_test_and_defaults()
     test_http_handler()
     test_display_wrapper()
+    test_request_complete()
     print("pico host tests OK")

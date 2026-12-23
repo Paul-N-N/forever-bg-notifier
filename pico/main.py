@@ -2,13 +2,16 @@
 #
 # Joins WiFi, serves a tiny HTTP endpoint on the LAN, and shows queue
 # pops on the SSD1306 OLED. The PC companion POSTs each pop as plain
-# HTTP (no TLS -- the ESP8285-based clone WiFi stack can't do HTTPS,
-# and doesn't need to: the companion owns all internet traffic).
+# HTTP (no TLS -- the ESP8285-clone WiFi stack can't do HTTPS, and
+# doesn't need to: the companion owns all internet traffic).
+#
+# Networking goes through lib/net_link.py: ESP8285 AT driver on clone
+# boards (their network.WLAN is a CYW43 stub that raises EPERM),
+# standard WLAN/sockets on a genuine Pico W.
 #
 # Files to copy to the Pico (see README.md in this folder):
 #   main.py, lib/, secrets.json (from secrets.example.json, on-device only)
 
-import socket
 import time
 
 try:
@@ -16,14 +19,13 @@ try:
 except ImportError:
     import json
 
-import network
-
 from lib.display import Display
 from lib.http_server import handle_request
+from lib.net_link import make_net
 from lib.state import PopState
 
 PORT = 8080
-CONNECT_TIMEOUT_MS = 10000
+WIFI_CHECK_S = 10  # seconds between connection checks in the serve loop
 
 
 def _now():
@@ -53,7 +55,7 @@ def load_secrets():
     return {}
 
 
-def connect_wifi(wlan, display, secrets):
+def connect_wifi(net, display, secrets):
     """Try each configured SSID once. Returns True when joined."""
     ssids = secrets.get("ssids") or {}
     if not ssids:
@@ -61,110 +63,49 @@ def connect_wifi(wlan, display, secrets):
                       "see secrets.json"])
         time.sleep(5)
         return False
-    wlan.active(True)
     for ssid, password in ssids.items():
+        print("WiFi: joining", ssid)
         display.show(["Forever BG Notifier", "WiFi: joining",
                       str(ssid)[:16]])
-        print("WiFi: joining", ssid)
         try:
-            wlan.connect(ssid, password)
+            ok = net.connect(ssid, password)
         except Exception as e:
             print("WiFi: connect error", e)
-            continue
-        deadline = time.ticks_add(time.ticks_ms(), CONNECT_TIMEOUT_MS)
-        while not wlan.isconnected():
-            if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
-                break
-            time.sleep_ms(100)
-        if wlan.isconnected():
-            print("WiFi: connected", wlan.ifconfig()[0])
-            display.show(["Forever BG Notifier", "WiFi OK",
-                          wlan.ifconfig()[0][:16]])
+            ok = False
+        if ok:
+            ip = net.ip()
+            print("WiFi: connected", ip)
+            display.show(["Forever BG Notifier", "WiFi OK", ip[:16]])
             time.sleep(1)
             return True
     display.show(["Forever BG Notifier", "WiFi failed", "retrying..."])
+    print("WiFi: all SSIDs failed; retrying")
     time.sleep(5)
     return False
 
 
-def _send_all(conn, data):
-    while data:
-        try:
-            n = conn.send(data)
-        except Exception:
-            return
-        if not n:  # some builds return None on success
-            return
-        data = data[n:]
-
-
-def _read_request(conn):
-    conn.settimeout(2)
-    data = b""
-    while len(data) < 8192:
-        try:
-            chunk = conn.recv(1024)
-        except Exception:
-            break
-        if not chunk:
-            break
-        data += chunk
-        head_end = data.find(b"\r\n\r\n")
-        if head_end < 0:
-            head_end = data.find(b"\n\n")
-            if head_end < 0:
-                continue
-            sep = 2
-        else:
-            sep = 4
-        # Complete once the body matches Content-Length (or the peer
-        # already half-closed and recv returns nothing more).
-        need = None
-        for line in data[:head_end].decode("ascii", "ignore").splitlines():
-            if line.lower().startswith("content-length:"):
-                try:
-                    need = int(line.split(":", 1)[1].strip())
-                except ValueError:
-                    need = None
-        if need is None or len(data) >= head_end + sep + need:
-            break
-    return data
-
-
-def serve(wlan, display, state, token, led):
-    """Accept loop. Returns when WiFi drops (caller reconnects)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    except Exception:
-        pass
-    s.bind(("0.0.0.0", PORT))
-    s.listen(5)
+def serve(net, display, state, token, led):
+    """Request loop. Returns when WiFi drops (caller reconnects)."""
+    if not net.start_server(PORT):
+        print("HTTP server failed to start on port", PORT)
+        time.sleep(2)
+        return
     print("HTTP server listening on port", PORT)
-    s.settimeout(0.2)
     last_sec = -1
+    last_check = _now()
     try:
         while True:
-            if not wlan.isconnected():
-                return
-            try:
-                conn, _addr = s.accept()
-            except OSError:
-                conn = None  # accept timeout: fall through to tick
-            if conn is not None:
-                try:
-                    raw = _read_request(conn)
-                    if raw:
-                        resp = handle_request(raw, state, token, _now())
-                        print("request:", resp.split(b"\r\n", 1)[0].decode())
-                        _send_all(conn, resp)
-                except Exception:
-                    pass
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+            handle, raw = net.poll_request()
+            if raw:
+                resp = handle_request(raw, state, token, _now())
+                print("request:", resp.split(b"\r\n", 1)[0].decode())
+                net.respond(handle, resp)
             now = _now()
+            if now - last_check >= WIFI_CHECK_S:
+                last_check = now
+                if not net.isconnected():
+                    print("WiFi: connection lost; reconnecting")
+                    return
             sec = int(now)
             if sec != last_sec:
                 last_sec = sec
@@ -173,13 +114,9 @@ def serve(wlan, display, state, token, led):
                         led.toggle()
                     except Exception:
                         pass
-                ip = wlan.ifconfig()[0] if wlan.isconnected() else ""
-                display.show(state.lines(now, ip, True))
+                display.show(state.lines(now, net.ip(), True))
     finally:
-        try:
-            s.close()
-        except Exception:
-            pass
+        net.close_server()
 
 
 def main():
@@ -190,15 +127,16 @@ def main():
     token = str(secrets.get("token") or "")
     state = PopState()
     display.show(["Forever BG Notifier", "starting..."])
-    wlan = network.WLAN(network.STA_IF)
+    net = make_net()
+    print("net backend:", type(net).__name__)
     while True:
-        if connect_wifi(wlan, display, secrets):
+        if connect_wifi(net, display, secrets):
             if led is not None:
                 try:
                     led.on()
                 except Exception:
                     pass
-            serve(wlan, display, state, token, led)
+            serve(net, display, state, token, led)
         time.sleep(1)
 
 
