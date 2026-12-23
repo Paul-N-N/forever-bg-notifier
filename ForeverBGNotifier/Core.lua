@@ -10,7 +10,7 @@ local ADDON, ns = ...
 -- realtime channel out of the game. The strip layout (4px blocks,
 -- sync + header + payload + CRCs) follows the approach proven by the
 -- DOINK addon for WoW Forever (MIT); this file's contract is its own
--- (version 1, own sync use) and is mirrored by companion.py.
+-- (version 1, own sync use) and is mirrored by the companion's codec.go.
 --
 -- Grid geometry is re-derived from the current window size on every
 -- signal: moving the WoW window between monitors (e.g. 4K -> 1440p)
@@ -147,7 +147,7 @@ end
 
 local function SetCV(name, value)
   if C_CVar and C_CVar.SetCVar then return C_CVar.SetCVar(name, value) end
-  if SetCVar then SetCV(name, value) end
+  if SetCVar then return SetCVar(name, value) end
 end
 
 local function SwapFormat()
@@ -543,7 +543,10 @@ ns.SetDebug = SetDebug
 ns.SendTest = SendTest
 ns.PrintStatus = PrintStatus
 ns.StatusLines = StatusLines
-ns.GetEnabled = function() return DB and DB.enabled or true end
+ns.GetEnabled = function()
+  if not DB then return true end -- still loading; on is the default
+  return DB.enabled
+end
 ns.GetDebug = function() return DB and DB.debug or false end
 
 SLASH_FOREVERBGNOTIFIER1 = "/fbgn"
