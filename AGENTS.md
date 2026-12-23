@@ -2,20 +2,20 @@
 
 WoW Forever addon + PC companion that pings Discord when a battleground
 queue pops. The addon paints an encoded strip into a screenshot (addons
-have no network); the Go or Python companion decodes it and posts the
+have no network); the Go companion decodes it and posts the
 webhook @mention.
 
 ## Commands
 - Go tests: `cd go-companion && go test ./...`
-- Python self-test: `python3 python-companion/companion.py --self-test`
+- Codec self-test: `cd go-companion && go run . --self-test`
 - Build Windows exe: `cd go-companion && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o forever-bg-notifier-companion.exe .`
 - Addon deploy (local install): copy `ForeverBGNotifier/` into
   `<WoW>/_forever_/Interface/AddOns/` — live-install step, ask first
 
 ## Testing
-Both suites must pass before declaring done: Go unit tests (fixtures incl.
+The Go tests must pass before declaring done: Go unit tests (fixtures incl.
 scaled grid and the 11.25px-pitch seam regression; mock Discord via
-httptest — never hit real Discord) and the Python `--self-test`. In-game
+httptest — never hit real Discord). In-game
 behaviour is manual-only (document in commit/PR what was tested in game,
 windowed and fullscreen).
 
@@ -24,17 +24,14 @@ windowed and fullscreen).
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
   strip codec), `testdata/` fixtures, `QUICKSTART.txt`
-- `python-companion/` — Python companion, full parity with the Go one
 - `assets/` — screenshots used in README
 - `SPEC.md` — behaviour + wire protocol source of truth; `README.md` —
   user setup
 
 ## Code style
-Lua in WoW-addon idiom (no external libs); Go stdlib-only; Python stdlib
-with Pillow optional. **Wire-protocol parity is sacred:** any change to
+Lua in WoW-addon idiom (no external libs); Go stdlib-only. **Wire-protocol parity is sacred:** any change to
 the strip format, payload fields, or geometry updates
-`Core.lua` + `go-companion/codec.go` + `python-companion/companion.py`
-+ `SPEC.md` in the same change, and bumps the protocol version if the
+`Core.lua` + `go-companion/codec.go` + `SPEC.md` in the same change, and bumps the protocol version if the
 format itself changes. Keep Discord secrets out of the addon — webhook
 and user ID live only in the companion's `config.json`. Timestamps on
 all `[warn]`/`[error]` lines: `[HH:MM:SS]`.
@@ -53,7 +50,7 @@ all `[warn]`/`[error]` lines: `[HH:MM:SS]`.
   workflow (`.github/workflows/release.yml`); there is no Linux binary.
 
 ### ✅ Always
-- Run both test suites (and the Windows build) before declaring done;
+- Run the Go tests (and the Windows build) before declaring done;
   keep diffs scoped to one concern
 - Update docs/spec in the same change when behaviour changes
 

@@ -15,18 +15,9 @@ jobs:
         with:
           go-version: "1.22"
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
       - name: Test Go companion
         working-directory: go-companion
         run: go test ./...
-
-      - name: Test Python companion (self-test)
-        run: |
-          pip install -r python-companion\requirements.txt
-          python python-companion\companion.py --self-test
 
       - name: Build Windows companion exe
         working-directory: go-companion
@@ -43,14 +34,6 @@ jobs:
           Copy-Item go-companion\QUICKSTART.txt $stage\
           Copy-Item go-companion\config.example.json $stage\
           Compress-Archive -Path "$stage\*" -DestinationPath "dist\companion-windows-amd64.zip"
-
-          $pystage = "dist\stage-python"
-          New-Item -ItemType Directory -Force $pystage | Out-Null
-          Copy-Item python-companion\companion.py $pystage\
-          Copy-Item python-companion\requirements.txt $pystage\
-          Copy-Item python-companion\README.md $pystage\
-          Copy-Item go-companion\config.example.json $pystage\
-          Compress-Archive -Path "$pystage\*" -DestinationPath "dist\companion-python.zip"
 
           $ver = $env:GITHUB_REF_NAME -replace '^v',''
           Compress-Archive -Path "ForeverBGNotifier" -DestinationPath "dist\ForeverBGNotifier-v$ver.zip"
@@ -70,16 +53,14 @@ jobs:
           body: |
             WoW Forever battleground queue-pop Discord notifier.
 
-            > ⚠️ The Windows exe is unsigned (Publisher: Unknown publisher), so Microsoft Defender SmartScreen may block its first launch with a blue "Windows protected your PC" screen. That is expected for a newly built unsigned binary. Verify the download against SHA256SUMS before clicking "Run anyway" — or build from source / use the Python companion.
+            > ⚠️ The Windows exe is unsigned (Publisher: Unknown publisher), so Microsoft Defender SmartScreen may block its first launch with a blue "Windows protected your PC" screen. That is expected for a newly built unsigned binary. Verify the download against SHA256SUMS before clicking "Run anyway" — or build from source.
 
             Assets:
-            - ForeverBGNotifier-v${{ github.ref_name }}.zip — addon (copy folder into _forever_\Interface\AddOns, restart WoW)
+            - ForeverBGNotifier-${{ github.ref_name }}.zip — addon (copy folder into _forever_\Interface\AddOns, restart WoW)
             - companion-windows-amd64.zip — Go companion exe + quickstart
-            - companion-python.zip — alternative Python companion (same config.json)
 
             See README for setup. The companion is required for Discord pings (WoW addons cannot access the network); the addon alone gives in-game print/sound alerts.
           files: |
             dist/ForeverBGNotifier-*.zip
             dist/companion-windows-amd64.zip
-            dist/companion-python.zip
             dist/SHA256SUMS

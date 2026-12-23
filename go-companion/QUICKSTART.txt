@@ -19,9 +19,6 @@ Manual config: copy config.example.json to config.json and edit instead.
 Flags: --status (summary, webhook obfuscated), --test-discord,
 --dry-run, --once, --self-test, --config <path>.
 
-Prefer Python? The same config.json works with the Python companion in
-the repository (python-companion/companion.py).
-
 Notes:
 - The companion only reads the encoded strip in the top rows of new
   screenshots, posts pop text to YOUR Discord webhook, and deletes
@@ -34,5 +31,4 @@ Notes:
   expected for any newly built unsigned binary; it does not mean the
   file is malware. Before clicking "Run anyway", verify the download
   against SHA256SUMS from the release page. If you are not comfortable
-  with that, build from source yourself (Go 1.22+: `go build`) or use
-  the Python companion instead.
+  with that, build from source yourself (Go 1.22+: `go build`).

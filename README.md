@@ -40,10 +40,9 @@ A companion test ping in Discord (personal IDs redacted):
 
 ### 2. The companion
 
-You need one companion running on the same PC. Two interchangeable
-implementations ship in this repo — same `config.json`, same wire protocol:
+The companion runs on the same PC as the game:
 
-- **Go binary (Windows)** — a single static exe, no dependencies. Download
+- **Windows** — a single static exe, no dependencies. Download
   `companion-windows-amd64.zip` from the releases page, unzip somewhere
   permanent, and double-click `forever-bg-notifier-companion.exe`. On first
   run it walks you through setup: paste your Discord webhook URL and user
@@ -56,28 +55,19 @@ implementations ship in this repo — same `config.json`, same wire protocol:
   > normal for any newly built unsigned binary — it does not mean the file
   > is malware. Before clicking **Run anyway**, verify your download
   > against `SHA256SUMS` on the release page. If you'd rather not, build
-  > from source (`cd go-companion && go build .`, Go 1.22+) or use the
-  > Python companion below.
+  > from source (`cd go-companion && go build .`, Go 1.22+).
 
-- **Python (Windows or WSL)** — needs Python 3.10+; Pillow is optional
-  (faster decoding) with a built-in TGA fallback:
-
-  ```powershell
-  py -m pip install -r python-companion\requirements.txt
-  py python-companion\companion.py --config config.json
-  ```
-
-  ```bash
-  python3 -m pip install -r python-companion/requirements.txt   # or a venv
-  python3 python-companion/companion.py --config config.json
-  ```
+Running the companion from WSL or Linux works too, but there is no
+prebuilt binary: build it from source as above. (The Python companion was
+dropped after v1.0.0; it's still in that release if you need it. The Go
+one reads the same `config.json`.)
 
 ### Configuration
 
 Discord settings live **only** in the companion's `config.json` — the addon
 never stores your webhook. Prefer manual setup? Copy
 `go-companion/config.example.json` to `config.json`, edit it, and pass
-`--config config.json` to whichever companion you run.
+`--config config.json` to the companion.
 
 | Field | Value |
 |---|---|
@@ -100,8 +90,7 @@ into the companion's `config.json` once.
 
 ## Test it
 
-1. `forever-bg-notifier-companion --test-discord` (or
-   `python3 python-companion/companion.py --test-discord`) — sends a test
+1. `forever-bg-notifier-companion --test-discord` — sends a test
    ping straight to Discord, no game needed.
 2. In game: `/fbgn test` — the addon takes a signal screenshot; the
    companion should post a test ping within a few seconds.
@@ -124,7 +113,7 @@ below drive the same settings:
 | `/fbgn debug` | Toggle verbose queue-status logging (for troubleshooting) |
 | `/fbgn config` | Open the settings panel |
 
-Companion flags (both implementations): `--dry-run` (decode + log, no
+Companion flags: `--dry-run` (decode + log, no
 Discord), `--once` (one scan), `--self-test` (codec round-trip check),
 `--test-discord`, `--status` (config summary with obfuscated webhook +
 warnings, no posting).
@@ -174,7 +163,6 @@ warnings, no posting).
 ```
 ForeverBGNotifier/    addon (Interface 16001): queue detection + screenshot signal + Settings panel
 go-companion/         Go companion (Windows exe): watches Screenshots, decodes the strip, posts to Discord
-python-companion/     Python companion: same config.json and flags, stdlib+Pillow-optional
 assets/               screenshots used in this README
 SPEC.md               living spec: behaviour, wire protocol, constraints
 AGENTS.md             instructions for AI coding agents working in this repo
@@ -183,5 +171,5 @@ AGENTS.md             instructions for AI coding agents working in this repo
 The encoded-strip screenshot transport follows the approach proven by the
 [DOINK](https://github.com/ryan-flan/DOINK) addon for WoW Forever (MIT);
 the grid layout here is its own version-1 contract, mirrored between
-`Core.lua`, `go-companion/codec.go`, and `python-companion/companion.py`.
+`Core.lua` and `go-companion/codec.go`.
 See [SPEC.md](SPEC.md) for the format definition.
