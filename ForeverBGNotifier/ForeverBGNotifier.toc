@@ -2,7 +2,7 @@
 ## Title: Forever BG Notifier
 ## Notes: Pings your phone (via the companion + Discord webhook) when a battleground queue pops.
 ## Author: pnguyen
-## Version: 1.0.0
+## Version: 1.0.1
 ## SavedVariablesPerCharacter: ForeverBGNotifierCharDB
 
 Core.lua
