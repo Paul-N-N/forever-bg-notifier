@@ -344,7 +344,7 @@ func estimateBlock(img *GrayImage) float64 {
 		}
 		var vals []float64
 		if len(runs) > 3 {
-			vals = runs[1:9]
+			vals = runs[1:min(9, len(runs))]
 		} else {
 			vals = runs
 		}

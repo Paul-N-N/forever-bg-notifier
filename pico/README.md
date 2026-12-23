@@ -43,9 +43,7 @@ nothing displayed.
    "pico_token": "the same token as secrets.json"
    ```
 
-5. Test: `forever-bg-notifier-companion --test-pico` (or
-   `python3 python-companion/companion.py --test-pico`), then
-   `/fbgn test` in game.
+5. Test: `forever-bg-notifier-companion --test-pico`, then `/fbgn test` in game.
 
 ## Notes
 - LAN only by design: anyone on your WiFi who knows the token can

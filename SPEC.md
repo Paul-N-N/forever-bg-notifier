@@ -23,21 +23,30 @@ player's own screenshots are never touched or uploaded.
   companion state
 - Signal transport: the addon paints a black/white bit strip in the top
   rows of a screenshot (temporary TGA screenshot format, restored after)
-- Companion (Go or Python) watches the Screenshots folder, decodes the
+- Companion (Go) watches the Screenshots folder, decodes the
   strip, posts a Discord webhook message @mentioning the configured user
   (map, character, waited, time-to-accept), and deletes the signal file
 - Optional Pico display: the companion also pushes each pop, as plain
   HTTP on the LAN, to a Pico 2 W running a tiny MicroPython HTTP server
   that shows it on an SSD1306 OLED (see "Pico display link" below)
+- A signal is worth posting for 2 minutes after its screenshot was taken
+  (the accept window is about 90 s). Within that time the companion posts
+  signals already waiting at startup, and retries a post that failed on a
+  network error, HTTP 429 or 5xx on later scans; other HTTP errors are
+  not retried. Time-to-accept is reduced by the signal's age. With
+  `delete_after_post` off, a restart inside the 2 minutes can ping twice
+- Older leftover signals are deleted at startup without posting (newest
+  20 per start), unless `delete_after_post` is off
+- `--once` does the same startup handling and a single scan, then exits;
+  `--dry-run` decodes and logs but never posts or deletes
 - Config via local `config.json` (webhook URL, mention user ID,
   screenshots dir, poll interval, delete-after-post); `--status`,
-  `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics in
-  both companions; timestamped `[warn]`/`[error]` log lines
+  `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics;
+  timestamped `[warn]`/`[error]` log lines
 
 ## Wire protocol (v1)
-Mirrored in `ForeverBGNotifier/Core.lua` (`Encode`), `go-companion/codec.go`,
-and `python-companion/companion.py`. Any change updates all three plus
-this spec in the same commit; a format change bumps `VERSION`.
+Mirrored in `ForeverBGNotifier/Core.lua` (`Encode`) and
+`go-companion/codec.go`. Any change updates both plus this spec in the same commit; a format change bumps `VERSION`.
 
 - Grid: rows of bits (`1` = white block, `0` = black) over a black
   backing, drawn at nominal 4-unit blocks from the top-left corner.
@@ -87,8 +96,7 @@ or signal deletion. `--test-pico` sends one test push without Discord.
 
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows
-exe is the shipped binary); Python companion (stdlib, Pillow optional
-for speed/JPEG/PNG); Pico firmware in MicroPython (raw `socket` HTTP
+exe is the shipped binary); Pico firmware in MicroPython (raw `socket` HTTP
 server + SSD1306 I2C driver, no TLS). No network in the addon — the screenshot strip is
 the only channel out of the game; the companion owns all Discord I/O.
 
@@ -107,7 +115,9 @@ the only channel out of the game; the companion owns all Discord I/O.
   There is no arena/skirmish queue to filter.
 - User's own screenshots are never read beyond the strip check, never
   uploaded, never deleted; only valid signal files are deleted (after a
-  successful post, when `delete_after_post` is on).
+  successful post, or at startup once too old to post), and only when
+  `delete_after_post` is on.
+- The webhook URL is never logged in full, including in network errors.
 - Native screenshots stay on the PC; only decoded text is posted.
 - Windows exe is unsigned: first launch shows a SmartScreen prompt —
   documented in README/QUICKSTART; downloads verified via SHA256SUMS.
@@ -117,8 +127,7 @@ the only channel out of the game; the companion owns all Discord I/O.
   gets chat line + sound but no Discord ping.
 
 ## Success criteria
-- `go test ./...` (in `go-companion/`) green; Python `--self-test` green
-  (incl. scaled-grid and 11.25px-pitch/seam regressions)
+- `go test ./...` (in `go-companion/`) and `--self-test` green (incl. scaled-grid and 11.25px-pitch/seam regressions)
 - In-game manual verification (windowed **and** fullscreen): `/fbgn test`
   and a real queue pop post to Discord within a few seconds, correct map,
   signal file deleted, own screenshots untouched

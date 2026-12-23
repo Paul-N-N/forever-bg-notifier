@@ -27,7 +27,7 @@ func decodeFixture(t *testing.T, path string) map[string]any {
 	return payload
 }
 
-func TestPythonFixtures(t *testing.T) {
+func TestFixtures(t *testing.T) {
 	for _, path := range []string{"testdata/pop.tga", "testdata/scaled.tga"} {
 		p := decodeFixture(t, path)
 		if p["map"] != "Darkspear Islands" || p["char"] != "Flano Wren" || p["type"] != "pop" {
