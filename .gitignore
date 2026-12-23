@@ -7,3 +7,4 @@ dist/
 *.exe
 go-companion/forever-bg-notifier-companion
 go-companion/*.test
+**/secrets.json

@@ -12,7 +12,8 @@ watching the screen.
 A Forever player (typically DPS) who alt-tabs during queues. Success =
 the Discord ping (with @mention push) arrives within a few seconds of the
 pop, in windowed **and** fullscreen play, with the right map and waited
-time — and the player's own screenshots are never touched or uploaded.
+time (and, optionally, on a Pico-driven OLED on the desk) — and the
+player's own screenshots are never touched or uploaded.
 
 ## Capabilities
 - Addon detects queue pops from `UPDATE_BATTLEFIELD_STATUS` ("queued" →
@@ -25,6 +26,9 @@ time — and the player's own screenshots are never touched or uploaded.
 - Companion (Go or Python) watches the Screenshots folder, decodes the
   strip, posts a Discord webhook message @mentioning the configured user
   (map, character, waited, time-to-accept), and deletes the signal file
+- Optional Pico display: the companion also pushes each pop, as plain
+  HTTP on the LAN, to a Pico 2 W running a tiny MicroPython HTTP server
+  that shows it on an SSD1306 OLED (see "Pico display link" below)
 - Config via local `config.json` (webhook URL, mention user ID,
   screenshots dir, poll interval, delete-after-post); `--status`,
   `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics in
@@ -65,10 +69,27 @@ this spec in the same commit; a format change bumps `VERSION`.
 - A file whose sync matches (≥14/16) but fails CRC/decode is kept
   untouched and logged as a warning — never posted, never deleted.
 
+## Pico display link (LAN push)
+The Pico firmware (`pico/`) joins WiFi and listens on TCP 8080. For
+every decoded signal the companion POSTs the payload subset
+`{type, map, char, waited, expires, queueType}` as JSON to the
+configured `pico_url` (e.g. `http://192.168.1.50:8080/pop`) with an
+`X-FBN-Token` header when `pico_token` is set. Responses: `200`
+(display updated), `401` (bad/missing token), `400` (bad JSON),
+`404` (wrong path/method). The Pico shows map, waited time, and a
+locally ticking accept countdown from `expires`, then returns to idle
+after expiry + 10 s; `test` payloads show a TEST PING screen for 10 s.
+The link is **plain HTTP on the trusted LAN only** — the ESP8285-clone
+WiFi stack cannot do TLS reliably, and doesn't need to: the companion
+owns all internet traffic. The push is independent of Discord: a Pico
+failure logs a timestamped warning and never blocks the Discord post
+or signal deletion. `--test-pico` sends one test push without Discord.
+
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows
 exe is the shipped binary); Python companion (stdlib, Pillow optional
-for speed/JPEG/PNG). No network in the addon — the screenshot strip is
+for speed/JPEG/PNG); Pico firmware in MicroPython (raw `socket` HTTP
+server + SSD1306 I2C driver, no TLS). No network in the addon — the screenshot strip is
 the only channel out of the game; the companion owns all Discord I/O.
 
 ## Constraints & boundaries
@@ -76,9 +97,12 @@ the only channel out of the game; the companion owns all Discord I/O.
   companion's `config.json`. The addon never stores them (they must not
   sit in SavedVariables under WTF); on upgrade the addon clears any
   legacy stored values it finds.
-- No credentials in git: `config.json`, `status.json`, and SavedVariables
-  are gitignored/untracked; only `config.example.json` (empty values)
-  and synthetic test webhooks are committed.
+- No credentials in git: `config.json`, `status.json`, SavedVariables,
+  and the Pico's `secrets.json` (WiFi passwords + token) are
+  gitignored/untracked; only `config.example.json` /
+  `secrets.example.json` (placeholder values) and synthetic test
+  webhooks are committed. The Pico `pico_token` is a shared LAN secret
+  stored in both `config.json` and the Pico's `secrets.json`.
 - Forever queues are battlegrounds; a `confirm` transition is a pop.
   There is no arena/skirmish queue to filter.
 - User's own screenshots are never read beyond the strip check, never
@@ -99,3 +123,7 @@ the only channel out of the game; the companion owns all Discord I/O.
   and a real queue pop post to Discord within a few seconds, correct map,
   signal file deleted, own screenshots untouched
 - Fresh clone builds the Windows exe (`go build`) with no extra setup
+- Pico host tests green (`python3 pico/tests/test_pico.py`); on the
+  bench: WiFi join shows the IP, a token-authenticated POST (or
+  `--test-pico`) lights the OLED, `/fbgn test` shows TEST PING,
+  countdown expires back to idle

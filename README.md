@@ -86,12 +86,22 @@ never stores your webhook. Prefer manual setup? Copy
 | `screenshots_dir` | Your `_forever_\Screenshots` folder, e.g. `C:\Program Files (x86)\World of Warcraft\_forever_\Screenshots`, or in WSL `/mnt/c/Program Files (x86)/World of Warcraft/_forever_/Screenshots` |
 | `poll_seconds` | How often to check the folder (default 1.0) |
 | `delete_after_post` | Delete signal screenshots after posting (default true) |
+| `pico_url` | Optional: Pico OLED display push URL, e.g. `http://192.168.1.50:8080/pop` (empty = disabled). Plain HTTP on your LAN only |
+| `pico_token` | Shared secret sent as `X-FBN-Token` to the Pico (must match its `secrets.json`) |
 
 `config.json` contains your webhook secret — it's gitignored; treat it like
 a password. Run the companion with `--status` any time to see the effective
 configuration (webhook always **obfuscated** — id + last 4 of the token) and
 format warnings; `status.json` next to it is a heartbeat updated on
 startup/post/failure.
+
+**Optional: Pico OLED display.** A Raspberry Pi Pico 2 W (ESP8285
+clone included) wired to a SSD1306 OLED can show each pop on your desk
+in addition to the Discord ping — the companion pushes the payload to
+the Pico over plain HTTP on your LAN (no TLS needed; the Pico never
+talks to the internet). Firmware, wiring, and setup live in
+[`pico/`](pico/README.md): give the Pico a DHCP reservation, set
+`pico_url`/`pico_token` above, and test with `--test-pico`.
 
 All upgrades note: older versions could also store the webhook in the addon
 (`/fbgn webhook`). That storing is gone — on first load the addon clears any
@@ -126,8 +136,8 @@ below drive the same settings:
 
 Companion flags (both implementations): `--dry-run` (decode + log, no
 Discord), `--once` (one scan), `--self-test` (codec round-trip check),
-`--test-discord`, `--status` (config summary with obfuscated webhook +
-warnings, no posting).
+`--test-discord`, `--test-pico` (Pico display only),
+`--status` (config summary with obfuscated webhook + warnings, no posting).
 
 ## Notes & limitations
 
@@ -159,6 +169,10 @@ warnings, no posting).
   shows what the client reported.
 - **Companion can't find the folder:** set `screenshots_dir` explicitly; in
   WSL remember the `/mnt/c/...` path form.
+- **Pico display not updating:** check the IP on its idle screen matches
+  `pico_url`, both are on the same LAN/WiFi band, and `pico_token`
+  matches its `secrets.json` (401s log as a timestamped `[warn]`). Try
+  `--test-pico` and the `curl` example in `pico/wiring.md`.
 - **Character name has a surname:** handled — Forever's `UnitName` returns
   the surname second, and the full name is used in the ping.
 - **A `[warn] ... looks like a signal ... but failed CRC/decode` line:**
@@ -175,6 +189,7 @@ warnings, no posting).
 ForeverBGNotifier/    addon (Interface 16001): queue detection + screenshot signal + Settings panel
 go-companion/         Go companion (Windows exe): watches Screenshots, decodes the strip, posts to Discord
 python-companion/     Python companion: same config.json and flags, stdlib+Pillow-optional
+pico/                  Pico 2 W MicroPython firmware: SSD1306 OLED queue-pop display (LAN HTTP push)
 assets/               screenshots used in this README
 SPEC.md               living spec: behaviour, wire protocol, constraints
 AGENTS.md             instructions for AI coding agents working in this repo

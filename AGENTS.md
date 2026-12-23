@@ -8,16 +8,18 @@ webhook @mention.
 ## Commands
 - Go tests: `cd go-companion && go test ./...`
 - Python self-test: `python3 python-companion/companion.py --self-test`
+- Pico host tests: `python3 pico/tests/test_pico.py`
 - Build Windows exe: `cd go-companion && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o forever-bg-notifier-companion.exe .`
 - Addon deploy (local install): copy `ForeverBGNotifier/` into
   `<WoW>/_forever_/Interface/AddOns/` — live-install step, ask first
 
 ## Testing
-Both suites must pass before declaring done: Go unit tests (fixtures incl.
-scaled grid and the 11.25px-pitch seam regression; mock Discord via
-httptest — never hit real Discord) and the Python `--self-test`. In-game
-behaviour is manual-only (document in commit/PR what was tested in game,
-windowed and fullscreen).
+All suites must pass before declaring done: Go unit tests (fixtures incl.
+scaled grid and the 11.25px-pitch seam regression; mock Discord and mock
+Pico via httptest — never hit real Discord) and the Python `--self-test`,
+plus the Pico host tests (mocked `machine`/display). In-game and
+on-bench (Pico flash, OLED, WiFi) behaviour is manual-only (document in
+commit/PR what was tested, windowed and fullscreen).
 
 ## Project structure
 - `ForeverBGNotifier/` — addon (Core.lua: detection + strip encoding,
@@ -25,13 +27,16 @@ windowed and fullscreen).
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
   strip codec), `testdata/` fixtures, `QUICKSTART.txt`
 - `python-companion/` — Python companion, full parity with the Go one
+- `pico/` — Pico 2 W MicroPython firmware (main.py HTTP server, lib/
+  display+state+http logic, wiring.md, secrets.example.json)
 - `assets/` — screenshots used in README
 - `SPEC.md` — behaviour + wire protocol source of truth; `README.md` —
   user setup
 
 ## Code style
 Lua in WoW-addon idiom (no external libs); Go stdlib-only; Python stdlib
-with Pillow optional. **Wire-protocol parity is sacred:** any change to
+with Pillow optional; Pico MicroPython stdlib only (`socket`/`json` —
+no TLS anywhere in the Pico link, LAN plain HTTP by design). **Wire-protocol parity is sacred:** any change to
 the strip format, payload fields, or geometry updates
 `Core.lua` + `go-companion/codec.go` + `python-companion/companion.py`
 + `SPEC.md` in the same change, and bumps the protocol version if the
@@ -63,8 +68,9 @@ all `[warn]`/`[error]` lines: `[HH:MM:SS]`.
   reinstalling to a live WoW/Companion install
 
 ### 🚫 Never
-- Commit secrets, tokens, real `config.json` values, `status.json`, or
-  SavedVariables (`WTF`); commit webhook URLs (local config only)
+- Commit secrets, tokens, real `config.json` values, `status.json`,
+  SavedVariables (`WTF`), or the Pico's `secrets.json`; commit webhook
+  URLs or the Pico token (local config only)
 - Store the Discord webhook/user ID in the addon or its SavedVariables
 - Edit generated/vendor directories by hand (`dist/` packaging output)
 - Delete or skip a failing test to make CI pass
