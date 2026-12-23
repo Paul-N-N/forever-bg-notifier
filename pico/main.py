@@ -25,7 +25,9 @@ from lib.net_link import make_net
 from lib.state import PopState
 
 PORT = 8080
-WIFI_CHECK_S = 10  # seconds between connection checks in the serve loop
+WIFI_CHECK_S = 10       # seconds between serve-loop health checks
+IDLE_CHECK_S = 60       # only probe the link after this long without a request
+FAILURES_TO_RECONNECT = 2
 
 
 def _now():
@@ -93,6 +95,8 @@ def serve(net, display, state, token, led):
     print("HTTP server listening on port", PORT)
     last_sec = -1
     last_check = _now()
+    last_activity = _now()
+    failures = 0
     try:
         while True:
             handle, raw = net.poll_request()
@@ -100,12 +104,22 @@ def serve(net, display, state, token, led):
                 resp = handle_request(raw, state, token, _now())
                 print("request:", resp.split(b"\r\n", 1)[0].decode())
                 net.respond(handle, resp)
+                last_activity = _now()
+                failures = 0
             now = _now()
             if now - last_check >= WIFI_CHECK_S:
                 last_check = now
-                if not net.isconnected():
-                    print("WiFi: connection lost; reconnecting")
-                    return
+                # isconnected() is cached/cheap; only spend a real AT
+                # probe when the link has been quiet for a while, and
+                # require repeated failures before reconnecting (a
+                # single probe can race an arriving segment).
+                if now - last_activity >= IDLE_CHECK_S and not net.check_connection():
+                    failures += 1
+                    if failures >= FAILURES_TO_RECONNECT:
+                        print("WiFi: connection lost; reconnecting")
+                        return
+                else:
+                    failures = 0
             sec = int(now)
             if sec != last_sec:
                 last_sec = sec

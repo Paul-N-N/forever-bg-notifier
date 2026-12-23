@@ -24,12 +24,19 @@ class ESP8285:
         self._uart.write(cmd + "\r\n")
         data = b""
         deadline = utime.ticks_add(utime.ticks_ms(), timeout)
+        ack_b = ack.encode() if isinstance(ack, str) else ack
         while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
             n = self._uart.any()
             if n:
                 data += self._uart.read(n)
-                txt = data.decode()
-                if ack in txt:
+                if ack_b in data:
+                    # Stash anything past the ack (e.g. a +IPD segment
+                    # that arrived while we were responding to the
+                    # previous request) for receive_data(), instead of
+                    # discarding it with this local buffer.
+                    idx = data.index(ack_b) + len(ack_b)
+                    if idx < len(data):
+                        self._rxbuf = data[idx:] + getattr(self, "_rxbuf", b"")
                     return True
         return False
 
@@ -85,6 +92,10 @@ class ESP8285:
 
     def isconnected(self):
         """Check current connection status via AT+CIPSTATUS."""
+        # Flush first: a stale "OK" from the previous AT command made
+        # the old loop break before STATUS: ever arrived (observed on
+        # the Forever BG Notifier board: false "connection lost" every
+        # health check while the TCP server was running).
         time.sleep(0.1)
         data = b""
         self._uart.write("AT+CIPSTATUS\r\n")
@@ -94,15 +105,18 @@ class ESP8285:
             if n:
                 chunk = self._uart.read(n)
                 data += chunk
-                txt = data.decode()
-                if "STATUS:" in txt or "OK" in txt or "CLOSED" in txt:
+                # Require the digit too: UART chunks can split right
+                # after "STATUS:" (observed: "STATUS:" then "2"), and
+                # breaking there made every check report disconnected.
+                if any(b"STATUS:%d" % d in data for d in range(6)):
                     break
         txt = data.decode() if data else ""
-        self._connected = "STATUS:2" in txt
+        self._connected = "STATUS:2" in txt or "STATUS:3" in txt
         return self._connected
 
     def get_ip(self):
         """Return the current IP address as a string, or None."""
+        self._flush_uart()
         self._uart.write("AT+CIFSR\r\n")
         data = b""
         deadline = utime.ticks_add(utime.ticks_ms(), 3000)
@@ -119,7 +133,7 @@ class ESP8285:
             if "STAIP," in line or "AIPIF" in line:
                 try:
                     ip = line.strip().split(",")[-1]
-                    return ip
+                    return ip.strip().strip('"')
                 except Exception:
                     pass
         return None
@@ -206,33 +220,69 @@ class ESP8285:
         self._send_cmd("AT+CIPSERVER=0", "OK")
 
     def receive_data(self, timeout_ms=5000):
-        """Wait for incoming data on a TCP connection.
-        
-        Returns (link_id, data_string) or (None, None) if no data.
-        Format: +IPD,<len>:<data>  or  +IPD,<link_id>,<len>:<data>
+        """Wait for a full TCP segment from a connected link.
+
+        Returns (link_id, data_string) or (None, None) on timeout.
+        Format: +IPD,<len>:<data>  or  +IPD,<link_id>,<len>:<data>.
+
+        Accumulation is stateful (self._rxbuf): UART chunks can split
+        anywhere, including inside the +IPD header, and the previous
+        implementation returned (or raised) on the first partial chunk,
+        losing the segment. Here we only return once the announced
+        byte count has arrived; on timeout with a partial body we
+        return what we have so the caller can keep assembling.
         """
+        if not hasattr(self, "_rxbuf"):
+            self._rxbuf = b""
         deadline = utime.ticks_add(utime.ticks_ms(), timeout_ms)
-        buf = b""
         while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
             n = self._uart.any()
             if n:
-                chunk = self._uart.read(n)
-                if chunk and b"+IPD" in chunk:
-                    buf += chunk
-                    txt = buf.decode()
-                    # Determine link_id and extract data
-                    header_end = txt.index(":")
-                    header_part = txt[:header_end].replace("+IPD,", "")
-                    parts = header_part.split(",")
-                    if len(parts) == 2:
-                        link_id = int(parts[0])
-                        # Data continues until end of buffer or next command output
-                        data = txt[header_end + 1:]
-                        return (link_id, data)
-                    elif len(parts) == 1:
-                        # No link_id means single-connection mode
-                        data = txt[header_end + 1:]
-                        return (0, data)
+                self._rxbuf += self._uart.read(n)
+            buf = self._rxbuf
+            if b"+IPD" not in buf:
+                # Header not seen yet; drop anything before a possible
+                # partial "+IPD" at the tail to bound the buffer.
+                if len(buf) > 64:
+                    keep = b""
+                    for i in range(1, 4):
+                        if buf.endswith(b"+IPD"[:i]):
+                            keep = b"+IPD"[:i]
+                    self._rxbuf = keep
+                continue
+            start = buf.index(b"+IPD")
+            if start:
+                buf = buf[start:]
+                self._rxbuf = buf
+            colon = buf.find(b":")
+            if colon < 0:
+                continue  # header incomplete; wait for more
+            try:
+                raw_header = buf[4:colon]
+                if raw_header.startswith(b","):
+                    raw_header = raw_header[1:]
+                parts = raw_header.split(b",")
+                if len(parts) == 2:
+                    link_id, length = int(parts[0]), int(parts[1])
+                elif len(parts) == 1:
+                    link_id, length = 0, int(parts[0])
+                else:
+                    raise ValueError("bad +IPD header")
+            except Exception:
+                # Garbled header: drop through the colon and resync.
+                self._rxbuf = buf[colon + 1:]
+                continue
+            if len(buf) < colon + 1 + length:
+                if utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
+                    continue  # body incomplete; wait for the rest
+                # Timed out mid-segment: hand back the partial payload
+                # (caller assembles) and keep the buffer clean.
+                data = buf[colon + 1:]
+                self._rxbuf = b""
+                return (link_id, data.decode())
+            data = buf[colon + 1:colon + 1 + length]
+            self._rxbuf = buf[colon + 1 + length:]
+            return (link_id, data.decode())
         return (None, None)
 
     def send_to_link(self, link_id, data):

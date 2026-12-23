@@ -46,21 +46,43 @@ class EspNet:
         if not self.esp.init():
             raise RuntimeError("ESP8285 not responding")
         self.esp.set_sta_mode()
+        self._ip = ''
+        self._link_up = False
 
     def connect(self, ssid, password):
-        return bool(self.esp.connect(ssid, password))
+        ok = bool(self.esp.connect(ssid, password))
+        self._link_up = ok
+        if ok:
+            try:
+                self._ip = (self.esp.get_ip() or "").strip('"')
+            except Exception:
+                pass
+        return ok
 
     def isconnected(self):
+        # Cached: an AT query here would interleave with +IPD server
+        # traffic on the single UART (and a flush could eat a segment).
+        return self._link_up
+
+    def check_connection(self):
+        """Real AT+CIPSTATUS probe; call sparingly (idle-only path)."""
         try:
-            return bool(self.esp.isconnected())
+            ok = bool(self.esp.isconnected())
         except Exception:
-            return False
+            ok = False
+        self._link_up = ok
+        if ok:
+            try:
+                self._ip = (self.esp.get_ip() or "").strip('"')
+            except Exception:
+                pass
+        return ok
 
     def ip(self):
-        try:
-            return self.esp.get_ip() or ""
-        except Exception:
-            return ""
+        # Cached at connect/check time: querying the ESP every call
+        # (e.g. once per display redraw) floods the UART and eats
+        # incoming +IPD segments.
+        return self._ip
 
     def start_server(self, port):
         return bool(self.esp.start_tcp_server(port))
@@ -127,6 +149,9 @@ class StdNet:
         return True
 
     def isconnected(self):
+        return self.wlan.isconnected()
+
+    def check_connection(self):
         return self.wlan.isconnected()
 
     def ip(self):
