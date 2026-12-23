@@ -8,7 +8,7 @@ webhook @mention.
 ## Commands
 - Go tests: `cd go-companion && go test ./...`
 - Codec self-test: `cd go-companion && go run . --self-test`
-- Pico host tests: `python3 pico/tests/test_pico.py`
+- Pico host tests: `python3 pico/tests/test_pico.py && python3 pico/tests/test_net.py`
 - Build Windows exe: `cd go-companion && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o forever-bg-notifier-companion.exe .`
 - Addon deploy (local install): copy `ForeverBGNotifier/` into
   `<WoW>/_forever_/Interface/AddOns/` — live-install step, ask first

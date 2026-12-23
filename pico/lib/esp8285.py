@@ -8,40 +8,64 @@ import utime
 import time
 
 
+def _at_escape(text):
+    """Escape the characters that are special in an AT string."""
+    text = str(text)
+    for ch in ("\\", '"', ","):
+        text = text.replace(ch, "\\" + ch)
+    return text
+
+
 class ESP8285:
     """Core driver for ESP8285 via AT commands over UART0."""
 
     def __init__(self, uart_id=0, baudrate=115200):
-        self._uart = UART(uart_id, baudrate)
+        # The default 256-byte buffer overflows (losing part of a
+        # request) while the main loop is drawing or replying.
+        try:
+            self._uart = UART(uart_id, baudrate, rxbuf=2048)
+        except TypeError:
+            self._uart = UART(uart_id, baudrate)
+        self._rxbuf = b""
         self._connected = False
 
     # ------------------------------------------------------------------ #
     #  Low-level AT command helpers
     # ------------------------------------------------------------------ #
 
-    def _send_cmd(self, cmd, ack, timeout=5000):
-        """Send an AT command and wait for *ack* in the response."""
-        self._uart.write(cmd + "\r\n")
+    def _command(self, cmd, ack="OK", timeout=5000):
+        """Send an AT command; returns (acknowledged, reply bytes).
+
+        cmd=None only waits. Stops early on ERROR/FAIL. Everything
+        read is also kept, in order, for receive_data(): a client's
+        +IPD segment can arrive before, inside or after the reply.
+        """
+        if cmd is not None:
+            self._uart.write(cmd + "\r\n")
+        # Match the bare status line, not e.g. an echoed SSID "BROOKLYN".
+        ack_b = b"\nOK\r\n" if ack == "OK" else ack.encode()
         data = b""
+        ok = False
         deadline = utime.ticks_add(utime.ticks_ms(), timeout)
-        ack_b = ack.encode() if isinstance(ack, str) else ack
         while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
             n = self._uart.any()
             if n:
                 data += self._uart.read(n)
                 if ack_b in data:
-                    # Stash anything past the ack (e.g. a +IPD segment
-                    # that arrived while we were responding to the
-                    # previous request) for receive_data(), instead of
-                    # discarding it with this local buffer.
-                    idx = data.index(ack_b) + len(ack_b)
-                    if idx < len(data):
-                        self._rxbuf = data[idx:] + getattr(self, "_rxbuf", b"")
-                    return True
-        return False
+                    ok = True
+                    break
+                if b"\nERROR\r\n" in data or b"\nFAIL\r\n" in data:
+                    break
+        self._rxbuf += data
+        return ok, data
+
+    def _send_cmd(self, cmd, ack, timeout=5000):
+        """Send an AT command and wait for *ack* in the response."""
+        return self._command(cmd, ack, timeout)[0]
 
     def _flush_uart(self):
         """Drain any leftover data from the UART buffer."""
+        self._rxbuf = b""
         while self._uart.any():
             self._uart.read(self._uart.any())
 
@@ -74,13 +98,9 @@ class ESP8285:
 
     def connect(self, ssid, password, timeout=20000):
         """Connect to a WiFi network. Returns True on success."""
-        cmd = f'AT+CWJAP="{ssid}","{password}"'
-        ok = self._send_cmd(cmd, "WIFI CONNECTED", timeout)
-        if not ok:
-            return False
-        time.sleep(1)
-        ok2 = self._send_cmd("AT+CIFSR", "OK", 10000)
-        self._connected = ok and ok2
+        cmd = f'AT+CWJAP="{_at_escape(ssid)}","{_at_escape(password)}"'
+        # OK comes after "WIFI GOT IP", so DHCP is done too.
+        self._connected = self._send_cmd(cmd, "OK", timeout)
         return self._connected
 
     def disconnect(self):
@@ -92,51 +112,22 @@ class ESP8285:
 
     def isconnected(self):
         """Check current connection status via AT+CIPSTATUS."""
-        # Flush first: a stale "OK" from the previous AT command made
-        # the old loop break before STATUS: ever arrived (observed on
-        # the Forever BG Notifier board: false "connection lost" every
-        # health check while the TCP server was running).
-        time.sleep(0.1)
-        data = b""
-        self._uart.write("AT+CIPSTATUS\r\n")
-        deadline = utime.ticks_add(utime.ticks_ms(), 2000)
-        while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-            n = self._uart.any()
-            if n:
-                chunk = self._uart.read(n)
-                data += chunk
-                # Require the digit too: UART chunks can split right
-                # after "STATUS:" (observed: "STATUS:" then "2"), and
-                # breaking there made every check report disconnected.
-                if any(b"STATUS:%d" % d in data for d in range(6)):
-                    break
-        txt = data.decode() if data else ""
-        self._connected = "STATUS:2" in txt or "STATUS:3" in txt
+        _, data = self._command("AT+CIPSTATUS", "OK", 2000)
+        # 2 = got IP, 3 = TCP open, 4 = TCP closed again: WiFi is up in
+        # all three (4 is the normal state after serving a request).
+        self._connected = (b"STATUS:2" in data or b"STATUS:3" in data
+                           or b"STATUS:4" in data)
         return self._connected
 
     def get_ip(self):
         """Return the current IP address as a string, or None."""
-        self._flush_uart()
-        self._uart.write("AT+CIFSR\r\n")
-        data = b""
-        deadline = utime.ticks_add(utime.ticks_ms(), 3000)
-        while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-            n = self._uart.any()
-            if n:
-                chunk = self._uart.read(n)
-                data += chunk
-                txt = data.decode()
-                if "OK" in txt or "error" in txt:
-                    break
-        txt = data.decode() if data else ""
-        for line in txt.split("\n"):
-            if "STAIP," in line or "AIPIF" in line:
-                try:
-                    ip = line.strip().split(",")[-1]
-                    return ip.strip().strip('"')
-                except Exception:
-                    pass
-        return None
+        _, data = self._command("AT+CIFSR", "OK", 3000)
+        start = data.find(b'STAIP,"')
+        if start < 0:
+            return None
+        start += 7
+        end = data.find(b'"', start)
+        return data[start:end].decode() if end > start else None
 
     def scan(self):
         """Scan for nearby WiFi networks. Returns list of SSID strings."""
@@ -222,18 +213,14 @@ class ESP8285:
     def receive_data(self, timeout_ms=5000):
         """Wait for a full TCP segment from a connected link.
 
-        Returns (link_id, data_string) or (None, None) on timeout.
+        Returns (link_id, data_bytes) or (None, None) on timeout.
         Format: +IPD,<len>:<data>  or  +IPD,<link_id>,<len>:<data>.
 
         Accumulation is stateful (self._rxbuf): UART chunks can split
-        anywhere, including inside the +IPD header, and the previous
-        implementation returned (or raised) on the first partial chunk,
-        losing the segment. Here we only return once the announced
-        byte count has arrived; on timeout with a partial body we
-        return what we have so the caller can keep assembling.
+        anywhere, including inside the +IPD header, so a segment is
+        only returned once the announced byte count has arrived. Bytes,
+        not str: a segment can end in the middle of a UTF-8 character.
         """
-        if not hasattr(self, "_rxbuf"):
-            self._rxbuf = b""
         deadline = utime.ticks_add(utime.ticks_ms(), timeout_ms)
         while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
             n = self._uart.any()
@@ -273,17 +260,19 @@ class ESP8285:
                 self._rxbuf = buf[colon + 1:]
                 continue
             if len(buf) < colon + 1 + length:
-                if utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-                    continue  # body incomplete; wait for the rest
-                # Timed out mid-segment: hand back the partial payload
-                # (caller assembles) and keep the buffer clean.
-                data = buf[colon + 1:]
-                self._rxbuf = b""
-                return (link_id, data.decode())
+                continue  # body incomplete; wait for the rest
             data = buf[colon + 1:colon + 1 + length]
             self._rxbuf = buf[colon + 1 + length:]
-            return (link_id, data.decode())
+            return (link_id, data)
         return (None, None)
+
+    def segment_pending(self):
+        """True while a segment has started arriving but isn't whole."""
+        return b"+IPD" in self._rxbuf
+
+    def drop_partial(self):
+        """Give up on a segment whose rest was lost in transit."""
+        self._rxbuf = b""
 
     def send_to_link(self, link_id, data):
         """Send data back to a specific TCP connection."""
@@ -295,8 +284,7 @@ class ESP8285:
             # Fallback: try without EX variant
             return False
         self._uart.write(data)
-        time.sleep(0.2)
-        return True
+        return self._command(None, "SEND OK", 2000)[0]
 
     def close_link(self, link_id):
         """Close a specific TCP connection."""

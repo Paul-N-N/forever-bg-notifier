@@ -28,7 +28,7 @@ nothing displayed.
 
    ```bash
    mpremote cp pico/main.py :main.py
-   mpremote cp pico/lib :lib/
+   mpremote cp -r pico/lib :
    mpremote cp pico/secrets.json :secrets.json
    mpremote reset
    ```
@@ -53,4 +53,5 @@ nothing displayed.
   `[warn]` and the Discord ping still posts normally.
 - Firmware is plain MicroPython (`socket` HTTP server — no
   `urequests`, no TLS), matching what the clone build handles well.
-- Host-side tests (no hardware): `python3 pico/tests/test_pico.py`
+- Host-side tests (no hardware): `python3 pico/tests/test_pico.py` and
+  `python3 pico/tests/test_net.py` (simulated WiFi chip)

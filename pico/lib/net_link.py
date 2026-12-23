@@ -14,6 +14,10 @@
 # host-testable.
 
 
+REQUEST_MS = 2000   # time allowed for a started request to finish
+MAX_REQUEST = 8192
+
+
 def request_complete(raw):
     """True when raw holds a full HTTP request (headers + body)."""
     if isinstance(raw, str):
@@ -26,10 +30,12 @@ def request_complete(raw):
     if idx < 0:
         return False
     need = None
-    for line in raw[:idx].decode("ascii", "ignore").splitlines():
-        if line.lower().startswith("content-length:"):
+    # Bytes only: MicroPython raises UnicodeError when decoding junk.
+    for line in raw[:idx].split(b"\n"):
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == b"content-length":
             try:
-                need = int(line.split(":", 1)[1].strip())
+                need = int(value.strip())
             except ValueError:
                 need = None
     if need is None:
@@ -47,6 +53,7 @@ class EspNet:
             raise RuntimeError("ESP8285 not responding")
         self.esp.set_sta_mode()
         self._ip = ''
+        self._parts = {}  # link id -> request bytes so far
         self._link_up = False
 
     def connect(self, ssid, password):
@@ -85,28 +92,32 @@ class EspNet:
         return self._ip
 
     def start_server(self, port):
+        self._parts = {}
         return bool(self.esp.start_tcp_server(port))
 
     def poll_request(self, timeout_ms=200):
-        # Accumulate +IPD segments until the HTTP request is whole
-        # (the driver returns one TCP segment per receive_data call).
-        raw = b""
-        link_id = None
-        for _ in range(10):  # ~2s budget at 200ms slices
-            try:
-                link, data = self.esp.receive_data(timeout_ms=timeout_ms)
-            except Exception:
-                link, data = None, None
-            if link is None:
-                break
-            link_id = link
-            if data:
-                raw += data.encode() if isinstance(data, str) else data
-            if raw and request_complete(raw):
-                return link_id, raw
-        if raw:
-            return link_id, raw
-        return None, None
+        # Collect +IPD segments per link until one HTTP request is
+        # whole. Once something has started to arrive, allow it
+        # REQUEST_MS; then hand back what there is (it gets a 400).
+        import time
+        deadline = None
+        while True:
+            link, data = self.esp.receive_data(timeout_ms=timeout_ms)
+            if link is not None:
+                raw = self._parts.pop(link, b"") + data
+                if request_complete(raw) or len(raw) > MAX_REQUEST:
+                    return link, raw
+                self._parts[link] = raw
+            elif not self._parts and not self.esp.segment_pending():
+                return None, None
+            if deadline is None:
+                deadline = time.ticks_add(time.ticks_ms(), REQUEST_MS)
+            elif time.ticks_diff(deadline, time.ticks_ms()) <= 0:
+                self.esp.drop_partial()
+                if not self._parts:
+                    return None, None
+                link = list(self._parts)[0]
+                return link, self._parts.pop(link)
 
     def respond(self, handle, response):
         try:
@@ -179,7 +190,7 @@ class StdNet:
             return None, None
         conn.settimeout(2)
         raw = b""
-        while len(raw) < 8192:
+        while len(raw) < MAX_REQUEST:
             try:
                 chunk = conn.recv(1024)
             except Exception:
@@ -189,6 +200,12 @@ class StdNet:
             raw += chunk
             if request_complete(raw):
                 break
+        if not raw:  # connected but sent nothing (port scan, probe)
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return None, None
         return conn, raw
 
     def respond(self, handle, response):

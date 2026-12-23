@@ -1,6 +1,6 @@
 # Pop display state machine (pure logic, host-testable).
-# Times are float seconds from any monotonic clock (time.ticks_ms()/1000
-# on the Pico, time.monotonic() or fakes in tests).
+# Times are seconds from any monotonic clock (main.py's Clock on the
+# Pico, fakes in tests).
 
 DEFAULT_EXPIRES = 90   # seconds to accept, when the payload has none
 TEST_HOLD = 10         # seconds a test screen stays up
@@ -72,7 +72,7 @@ class PopState:
         self.char = str(payload.get("char") or "")
         try:
             self.waited = int(payload.get("waited") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             self.waited = 0
         if payload.get("type") == "test":
             self.mode = "test"
@@ -80,10 +80,10 @@ class PopState:
             self.clear_at = self.deadline
         else:
             try:
-                expires = int(payload.get("expires") or 0)
-            except (TypeError, ValueError):
-                expires = 0
-            if expires <= 0:
+                # 0 means already expired; only a missing or unusable
+                # value gets the default.
+                expires = max(0, int(payload.get("expires")))
+            except (TypeError, ValueError, OverflowError):
                 expires = DEFAULT_EXPIRES
             self.mode = "pop"
             self.deadline = now + expires

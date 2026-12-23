@@ -30,8 +30,26 @@ IDLE_CHECK_S = 60       # only probe the link after this long without a request
 FAILURES_TO_RECONNECT = 2
 
 
-def _now():
-    return time.ticks_ms() / 1000.0
+class Clock:
+    """Whole seconds since boot.
+
+    ticks_ms() wraps after ~12 days, so add up differences instead.
+    Integers, because the Pico's 32-bit floats lose precision. Must be
+    read more often than every ~6 days; the serve loop is.
+    """
+
+    def __init__(self):
+        self._last = time.ticks_ms()
+        self._ms = 0
+
+    def __call__(self):
+        t = time.ticks_ms()
+        self._ms += time.ticks_diff(t, self._last)
+        self._last = t
+        return self._ms // 1000
+
+
+_now = Clock()
 
 
 def _led():
@@ -102,6 +120,8 @@ def serve(net, display, state, token, led):
             handle, raw = net.poll_request()
             if raw:
                 resp = handle_request(raw, state, token, _now())
+                # Draw first: replying can take a while on the ESP.
+                display.show(state.lines(_now(), net.ip(), net.isconnected()))
                 print("request:", resp.split(b"\r\n", 1)[0].decode())
                 net.respond(handle, resp)
                 last_activity = _now()
@@ -120,15 +140,14 @@ def serve(net, display, state, token, led):
                         return
                 else:
                     failures = 0
-            sec = int(now)
-            if sec != last_sec:
-                last_sec = sec
+            if now != last_sec:
+                last_sec = now
                 if led is not None:
                     try:
                         led.toggle()
                     except Exception:
                         pass
-                display.show(state.lines(now, net.ip(), True))
+                display.show(state.lines(now, net.ip(), net.isconnected()))
     finally:
         net.close_server()
 
@@ -150,8 +169,12 @@ def main():
                     led.on()
                 except Exception:
                     pass
-            serve(net, display, state, token, led)
+            try:
+                serve(net, display, state, token, led)
+            except Exception as e:
+                print("serve error; restarting the server:", e)
         time.sleep(1)
 
 
-main()
+if __name__ == "__main__":
+    main()

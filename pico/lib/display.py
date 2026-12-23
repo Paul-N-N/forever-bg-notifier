@@ -25,6 +25,7 @@ class Display:
         self.buf = None
         self.ok = False
         self.last = None
+        self.broken = False
         try:
             from lib.ssd1306 import SSD1306_I2C
             i2c = None
@@ -68,6 +69,10 @@ class Display:
             capped = tuple(str(l)[:LINE_CHARS] for l in list(lines)[:MAX_LINES])
             if capped == self.last:
                 return
+            if self.broken:  # the panel may have lost its settings
+                self.buf.init_display()
+                self.buf.contrast(DISPLAY_CONTRAST)
+                self.broken = False
             self.buf.fill(0)
             for i, line in enumerate(capped):
                 if line:
@@ -75,6 +80,7 @@ class Display:
             self.buf.show()
             self.last = capped
         except Exception:
-            self.ok = False
-            self.buf = None
+            # Try again on the next call: one I2C glitch must not
+            # leave an old pop on screen until the next reboot.
+            self.broken = True
             self.last = None
