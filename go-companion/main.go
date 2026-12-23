@@ -5,8 +5,8 @@
 // in the top rows), decodes them, posts a Discord webhook message
 // @mentioning you, and deletes the signal file. Your own screenshots
 // are never touched: only files with a valid grid are decoded/deleted
-// (stale valid signals from previous sessions are cleaned up at
-// startup without posting).
+// (valid signals too old to act on are cleaned up at startup without
+// posting).
 //
 // Usage:
 //
@@ -21,10 +21,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -98,7 +100,7 @@ func loadConfig(path string) (*Config, error) {
 	if v := os.Getenv("SCREENSHOTS_DIR"); v != "" {
 		cfg.ScreenshotsDir = v
 	}
-	if cfg.PollSeconds == 0 {
+	if cfg.PollSeconds <= 0 {
 		cfg.PollSeconds = 1.0
 	}
 	cfg.configPath = path
@@ -309,28 +311,47 @@ func truncate(s string, n int) string {
 	return string(r[:n])
 }
 
-func sendDiscord(webhookURL string, body map[string]any) bool {
+// discordBaseDelay is the first retry delay in seconds (doubled each
+// attempt); a variable so tests don't have to wait.
+var discordBaseDelay = 1.0
+
+// withoutURL drops the request URL that net/http and net/url put in
+// their errors: for Discord that URL is the webhook secret.
+func withoutURL(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	return err.Error()
+}
+
+// sendDiscord posts body, retrying briefly. When it fails, retryable
+// says whether trying again later could help (network error, 429, 5xx)
+// or Discord rejected the request outright.
+func sendDiscord(webhookURL string, body map[string]any) (posted, retryable bool) {
 	data, _ := json.Marshal(body)
 	client := &http.Client{Timeout: 10 * time.Second}
-	delay := 1.0
+	delay := discordBaseDelay
 	var lastErr string
 	for attempt := 0; attempt < 4; attempt++ {
 		req, err := http.NewRequest(http.MethodPost, webhookURL, bytes.NewReader(data))
 		if err != nil {
-			lastErr = err.Error()
+			lastErr = withoutURL(err)
 			break
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", "ForeverBGNotifier-companion/"+companionVersion)
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = err.Error()
+			lastErr = withoutURL(err)
+			retryable = true
 		} else {
 			detailBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			resp.Body.Close()
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return true
+				return true, false
 			}
+			retryable = resp.StatusCode == 429 || resp.StatusCode >= 500
 			lastErr = fmt.Sprintf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(detailBytes)))
 			if resp.StatusCode == 429 {
 				if ra := resp.Header.Get("Retry-After"); ra != "" {
@@ -347,8 +368,8 @@ func sendDiscord(webhookURL string, body map[string]any) bool {
 			delay = minFloat(delay*2, 30)
 		}
 	}
-	errorf("Discord webhook failed after retries: %s", lastErr)
-	return false
+	errorf("Discord webhook failed: %s", lastErr)
+	return false, retryable
 }
 
 func minFloat(a, b float64) float64 {
@@ -449,20 +470,51 @@ func listImages(dir string) []string {
 		return nil
 	}
 	var paths []string
+	mtimes := map[string]time.Time{}
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || !imageSuffixes[strings.ToLower(filepath.Ext(e.Name()))] {
 			continue
 		}
-		if imageSuffixes[strings.ToLower(filepath.Ext(e.Name()))] {
-			paths = append(paths, filepath.Join(dir, e.Name()))
+		p := filepath.Join(dir, e.Name())
+		st, err := os.Stat(p)
+		if err != nil {
+			continue // deleted since ReadDir
 		}
+		paths = append(paths, p)
+		mtimes[p] = st.ModTime()
 	}
 	sort.Slice(paths, func(i, j int) bool {
-		si, _ := os.Stat(paths[i])
-		sj, _ := os.Stat(paths[j])
-		return si.ModTime().Before(sj.ModTime())
+		return mtimes[paths[i]].Before(mtimes[paths[j]])
 	})
 	return paths
+}
+
+// signalFresh is how long a signal stays worth posting. The accept
+// window is about 90s, so older ones are pops the player already missed.
+const signalFresh = 2 * time.Minute
+
+func fileAge(path string) (time.Duration, bool) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return 0, false
+	}
+	return time.Since(st.ModTime()), true
+}
+
+func isFresh(path string) bool {
+	age, ok := fileAge(path)
+	return ok && age <= signalFresh
+}
+
+// adjustExpires takes the time since the screenshot off the accept
+// window, so a late ping doesn't overstate how long is left.
+func adjustExpires(payload map[string]any, path string) {
+	expires, ok := payload["expires"].(float64)
+	age, ageOK := fileAge(path)
+	if !ok || !ageOK || age <= 0 {
+		return
+	}
+	payload["expires"] = max(0, expires-float64(int(age.Seconds())))
 }
 
 func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
@@ -499,24 +551,24 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 			warnf("%s: signal payload is not JSON, ignoring", filepath.Base(p))
 			continue
 		}
+		adjustExpires(payload, p)
 		stamp := time.Now().Format("15:04:05")
 		fmt.Printf("[%s] signal in %s: %s %s (%s)\n", stamp, filepath.Base(p),
 			strField(payload, "type"), strField(payload, "map"), strField(payload, "char"))
 		effURL, effUID := discordConfig(cfg)
 		body := buildDiscordBody(payload, effUID, cfg)
-		posted := true
+		posted, retryable := false, false
 		if !dryRun {
 			okFmt, reason, _, _ := validateWebhook(effURL)
 			if strings.TrimSpace(effURL) == "" {
 				warnf("no webhook configured. Set webhook_url in config.json.")
 				writeStatus(cfg, "webhook_invalid", reason)
-				posted = false
 			} else {
 				if !okFmt {
 					warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
 						reason, obfuscateWebhook(effURL))
 				}
-				posted = sendDiscord(effURL, body)
+				posted, retryable = sendDiscord(effURL, body)
 				ev := "post_failed"
 				if posted {
 					ev = "posted"
@@ -526,6 +578,7 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 		} else {
 			raw, _ := json.Marshal(body)
 			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
+			continue // nothing was posted, so the file stays
 		}
 		if posted && boolVal(cfg.DeleteAfterPost, true) {
 			if err := os.Remove(p); err == nil {
@@ -535,15 +588,25 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 			}
 		} else if posted {
 			fmt.Printf("[%s] posted to Discord (keeping %s)\n", stamp, filepath.Base(p))
+		} else if retryable && isFresh(p) {
+			delete(seen, key)
+			delete(seen, finalKey)
+			warnf("post failed; will retry %s", filepath.Base(p))
 		} else {
 			warnf("post failed; leaving %s in place (ignored this run)", filepath.Base(p))
 		}
 	}
 }
 
+// baseline marks the files already in dir as seen, except ones recent
+// enough to be a pop that can still be accepted: the first scan
+// handles those.
 func baseline(dir string) map[string]bool {
 	seen := map[string]bool{}
 	for _, p := range listImages(dir) {
+		if isFresh(p) {
+			continue
+		}
 		if k, ok := fileKey(p); ok {
 			seen[k] = true
 		}
@@ -553,21 +616,20 @@ func baseline(dir string) map[string]bool {
 
 // cleanupStaleSignals deletes valid signal screenshots left over from
 // previous sessions (companion was not running) without posting them.
-func cleanupStaleSignals(dir string) int {
+// Fresh ones are left for the first scan to post.
+func cleanupStaleSignals(cfg *Config, dir string) int {
+	if !boolVal(cfg.DeleteAfterPost, true) {
+		return 0
+	}
 	var tgas []string
 	for _, p := range listImages(dir) {
-		if strings.EqualFold(filepath.Ext(p), ".tga") {
+		if strings.EqualFold(filepath.Ext(p), ".tga") && !isFresh(p) {
 			tgas = append(tgas, p)
 		}
 	}
-	// newest first, cap the work
-	sort.Slice(tgas, func(i, j int) bool {
-		si, _ := os.Stat(tgas[i])
-		sj, _ := os.Stat(tgas[j])
-		return si.ModTime().After(sj.ModTime())
-	})
+	// cap the work: newest 20 (listImages sorts oldest first)
 	if len(tgas) > 20 {
-		tgas = tgas[:20]
+		tgas = tgas[len(tgas)-20:]
 	}
 	n := 0
 	for _, p := range tgas {
@@ -682,7 +744,7 @@ func runSetupWizard(cfg *Config) bool {
 	fmt.Printf("Saved %s\nwebhook: %s\n", cfg.configPath, obfuscateWebhook(cfg.WebhookURL))
 	cfg.shotsDir = cfg.ScreenshotsDir
 	body := buildDiscordBody(map[string]any{"type": "test", "char": "companion"}, cfg.MentionUserID, cfg)
-	if sendDiscord(cfg.WebhookURL, body) {
+	if ok, _ := sendDiscord(cfg.WebhookURL, body); ok {
 		fmt.Println("Test ping sent — check Discord. Setup complete; starting watcher.")
 	} else {
 		fmt.Println("Test ping FAILED (see above). Setup saved anyway; fix the webhook and restart.")
@@ -812,7 +874,7 @@ func run(args []string) int {
 			cfg.shotsDir = shots
 		}
 		body := buildDiscordBody(map[string]any{"type": "test", "char": "companion"}, effUID, cfg)
-		if sendDiscord(effURL, body) {
+		if ok, _ := sendDiscord(effURL, body); ok {
 			fmt.Println("test ping sent")
 			return 0
 		}
@@ -846,8 +908,10 @@ func run(args []string) int {
 		}
 	}
 
-	if n := cleanupStaleSignals(shotsDir); n > 0 {
-		fmt.Printf("Cleaned up %d stale signal screenshot(s) from previous sessions.\n", n)
+	if !dryRun {
+		if n := cleanupStaleSignals(cfg, shotsDir); n > 0 {
+			fmt.Printf("Cleaned up %d stale signal screenshot(s) from previous sessions.\n", n)
+		}
 	}
 
 	poll := cfg.PollSeconds

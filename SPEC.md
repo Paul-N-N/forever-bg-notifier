@@ -25,6 +25,16 @@ time — and the player's own screenshots are never touched or uploaded.
 - Companion (Go) watches the Screenshots folder, decodes the
   strip, posts a Discord webhook message @mentioning the configured user
   (map, character, waited, time-to-accept), and deletes the signal file
+- A signal is worth posting for 2 minutes after its screenshot was taken
+  (the accept window is about 90 s). Within that time the companion posts
+  signals already waiting at startup, and retries a post that failed on a
+  network error, HTTP 429 or 5xx on later scans; other HTTP errors are
+  not retried. Time-to-accept is reduced by the signal's age. With
+  `delete_after_post` off, a restart inside the 2 minutes can ping twice
+- Older leftover signals are deleted at startup without posting (newest
+  20 per start), unless `delete_after_post` is off
+- `--once` does the same startup handling and a single scan, then exits;
+  `--dry-run` decodes and logs but never posts or deletes
 - Config via local `config.json` (webhook URL, mention user ID,
   screenshots dir, poll interval, delete-after-post); `--status`,
   `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics;
@@ -81,7 +91,9 @@ the only channel out of the game; the companion owns all Discord I/O.
   There is no arena/skirmish queue to filter.
 - User's own screenshots are never read beyond the strip check, never
   uploaded, never deleted; only valid signal files are deleted (after a
-  successful post, when `delete_after_post` is on).
+  successful post, or at startup once too old to post), and only when
+  `delete_after_post` is on.
+- The webhook URL is never logged in full, including in network errors.
 - Native screenshots stay on the PC; only decoded text is posted.
 - Windows exe is unsigned: first launch shows a SmartScreen prompt —
   documented in README/QUICKSTART; downloads verified via SHA256SUMS.

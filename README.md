@@ -113,8 +113,8 @@ below drive the same settings:
 | `/fbgn debug` | Toggle verbose queue-status logging (for troubleshooting) |
 | `/fbgn config` | Open the settings panel |
 
-Companion flags: `--dry-run` (decode + log, no
-Discord), `--once` (one scan), `--self-test` (codec round-trip check),
+Companion flags: `--dry-run` (decode + log; nothing is posted or
+deleted), `--once` (post any signal from the last 2 minutes, then exit), `--self-test` (codec round-trip check),
 `--test-discord`, `--status` (config summary with obfuscated webhook +
 warnings, no posting).
 
@@ -125,7 +125,8 @@ warnings, no posting).
   frame and you'll see the usual "Screen captured" chat line. The companion
   deletes only screenshots carrying a valid signal; your own screenshots
   are never touched. If the companion isn't running, signal `.tga` files
-  pile up in `Screenshots\` — safe to delete.
+  pile up in `Screenshots\` — safe to delete. On its next start it posts
+  one from the last 2 minutes and deletes older ones without posting.
 - The addon temporarily switches `screenshotFormat` to TGA for signal shots
   and restores your setting right after (and at login, if you reloaded
   mid-shot).
