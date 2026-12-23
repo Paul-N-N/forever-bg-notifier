@@ -48,8 +48,8 @@ def load_secrets():
             data = json.load(f)
         if isinstance(data, dict):
             return data
-    except Exception:
-        pass
+    except Exception as e:
+        print("secrets.json missing/unreadable:", e)
     return {}
 
 
@@ -65,9 +65,11 @@ def connect_wifi(wlan, display, secrets):
     for ssid, password in ssids.items():
         display.show(["Forever BG Notifier", "WiFi: joining",
                       str(ssid)[:16]])
+        print("WiFi: joining", ssid)
         try:
             wlan.connect(ssid, password)
-        except Exception:
+        except Exception as e:
+            print("WiFi: connect error", e)
             continue
         deadline = time.ticks_add(time.ticks_ms(), CONNECT_TIMEOUT_MS)
         while not wlan.isconnected():
@@ -75,6 +77,7 @@ def connect_wifi(wlan, display, secrets):
                 break
             time.sleep_ms(100)
         if wlan.isconnected():
+            print("WiFi: connected", wlan.ifconfig()[0])
             display.show(["Forever BG Notifier", "WiFi OK",
                           wlan.ifconfig()[0][:16]])
             time.sleep(1)
@@ -137,6 +140,7 @@ def serve(wlan, display, state, token, led):
         pass
     s.bind(("0.0.0.0", PORT))
     s.listen(5)
+    print("HTTP server listening on port", PORT)
     s.settimeout(0.2)
     last_sec = -1
     try:
@@ -151,7 +155,9 @@ def serve(wlan, display, state, token, led):
                 try:
                     raw = _read_request(conn)
                     if raw:
-                        _send_all(conn, handle_request(raw, state, token, _now()))
+                        resp = handle_request(raw, state, token, _now())
+                        print("request:", resp.split(b"\r\n", 1)[0].decode())
+                        _send_all(conn, resp)
                 except Exception:
                     pass
                 try:
@@ -177,6 +183,7 @@ def serve(wlan, display, state, token, led):
 
 
 def main():
+    print("Forever BG Notifier pico firmware starting")
     display = Display()
     led = _led()
     secrets = load_secrets()
