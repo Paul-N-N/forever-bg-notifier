@@ -15,6 +15,7 @@
 
 
 REQUEST_MS = 2000   # time allowed for a started request to finish
+CLIENT_CLOSE_MS = 300  # time for the client to hang up after a reply
 MAX_REQUEST = 8192
 
 
@@ -120,12 +121,18 @@ class EspNet:
                 return link, self._parts.pop(link)
 
     def respond(self, handle, response):
+        # The ESP gives a freed link number to the next client at once,
+        # so sending to or closing a link its client already left would
+        # hit that next client. Let the client hang up first.
         try:
+            if self.esp.wait_closed(handle, 0):
+                return
             self.esp.send_to_link(handle, response)
         except Exception:
             pass
         try:
-            self.esp.close_link(handle)
+            if not self.esp.wait_closed(handle, CLIENT_CLOSE_MS):
+                self.esp.close_link(handle)
         except Exception:
             pass
 

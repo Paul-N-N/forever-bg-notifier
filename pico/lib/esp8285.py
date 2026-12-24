@@ -286,6 +286,22 @@ class ESP8285:
         self._uart.write(data)
         return self._command(None, "SEND OK", 2000)[0]
 
+    def wait_closed(self, link_id, timeout_ms):
+        """True once the client has closed link_id, keeping all input.
+
+        timeout_ms=0 only checks what has already been received.
+        """
+        mark = ("%d,CLOSED" % link_id).encode()
+        deadline = utime.ticks_add(utime.ticks_ms(), timeout_ms)
+        while True:
+            n = self._uart.any()
+            if n:
+                self._rxbuf += self._uart.read(n)
+            if mark in self._rxbuf:
+                return True
+            if utime.ticks_diff(deadline, utime.ticks_ms()) <= 0:
+                return False
+
     def close_link(self, link_id):
         """Close a specific TCP connection."""
         return self._send_cmd(f"AT+CIPCLOSE={link_id}", "OK")

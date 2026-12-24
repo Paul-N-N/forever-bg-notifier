@@ -176,6 +176,39 @@ def test_closing_a_closed_link_is_quick():
     assert took < 1000, "respond blocked for %d ms" % took
 
 
+def test_reply_does_not_close_the_next_client():
+    """Seen on the real board: the client hangs up after the reply and
+    a new one gets the same link number; closing it lost the request."""
+    net, uart = make_net()
+    raw = request('{"type":"test"}')
+    uart.feed(ipd(0, raw))
+    link, _ = net.poll_request()
+    uart.feed(b"0,CLOSED\r\n0,CONNECT\r\n\r\n" + ipd(0, raw), 40)
+    net.respond(link, b"HTTP/1.0 200 OK\r\n\r\n")
+    assert not any(b"CIPCLOSE" in s for s in uart.sent)
+    assert net.poll_request() == (0, raw)
+
+
+def test_client_that_left_early_gets_no_reply():
+    """Its link number may already belong to somebody else."""
+    net, uart = make_net()
+    raw = request('{"type":"test"}')
+    uart.feed(ipd(0, raw) + b"0,CLOSED\r\n0,CONNECT\r\n\r\n" + ipd(0, raw))
+    link, _ = net.poll_request()
+    net.respond(link, b"HTTP/1.0 200 OK\r\n\r\n")
+    assert not any(b"CIPSEND" in s or b"CIPCLOSE" in s for s in uart.sent)
+    assert net.poll_request() == (0, raw)
+
+
+def test_client_that_stays_connected_is_closed():
+    net, uart = make_net()
+    uart.feed(ipd(2, request("{}")))
+    link, _ = net.poll_request()
+    took, _ = elapsed(lambda: net.respond(link, b"HTTP/1.0 200 OK\r\n\r\n"))
+    assert any(b"AT+CIPCLOSE=2" in s for s in uart.sent)
+    assert took < 1000, took
+
+
 def test_request_arriving_during_at_commands_is_kept():
     # Before the ack, during a reply and during a health check.
     body = '{"type":"pop","map":"Alterac"}'

@@ -96,7 +96,10 @@ WiFi stack cannot do TLS reliably, and doesn't need to: the companion
 owns all internet traffic. The push is independent of Discord: it is sent
 at the same time, once per signal (Discord retries do not repeat it), and a
 Pico failure logs a timestamped warning and never blocks the Discord post
-or signal deletion. `--test-pico` sends one test push without Discord.
+or signal deletion. After replying, the Pico lets the client close the
+connection and closes it itself only if that takes longer than 300 ms (the
+WiFi chip reuses connection numbers at once). `--test-pico` sends one test
+push without Discord.
 
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows
