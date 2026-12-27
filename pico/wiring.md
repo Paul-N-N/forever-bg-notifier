@@ -51,7 +51,7 @@ layout is made for; single-colour ones work the same.
 ## Quick sanity checks after wiring
 1. **Power on.** OLED shows `BG Notifier / starting...`, then
    `WiFi: joining / <SSID>`, then `WiFi OK / <IP>`, then the idle
-   screen: `BG queue waiting`, `WiFi OK`, IP address.
+   screen: `BG Notifier`, `Ready for pops`, `WiFi OK`, IP address.
 2. **From the PC:** `curl -i -X POST http://<pico-ip>:8080/pop -H "X-FBN-Token: <token>" -H "Content-Type: application/json" -d '{"type":"pop","map":"Warsong Gulch","char":"Test","waited":65,"expires":90}'`
    → screen flashes `QUEUE POPPED!` with a ticking accept countdown,
    then returns to idle after expiry + 10 s. Wrong token → `401` and

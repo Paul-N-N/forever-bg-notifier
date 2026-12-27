@@ -373,7 +373,7 @@ def test_countdown_survives_the_clock_wrap():
     Clock.ms = TICKS_PERIOD - 20000  # wraps 20s from now
     pop = request('{"type":"pop","map":"Alterac","expires":60}')
     _, _, display = run_serve([(1000, pop)], 90000)
-    assert display.shown[-1][1]["title"] == "BG queue waiting", display.shown[-1]
+    assert display.shown[-1][1]["title"] == "BG Notifier", display.shown[-1]
 
 
 def test_expired_pop_is_not_given_a_new_countdown():

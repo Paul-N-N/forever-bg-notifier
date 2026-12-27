@@ -99,7 +99,9 @@ everything else from row 16 down, so no text crosses the colour split.
   a large countdown (`Expired!` at zero), and a bottom line alternating
   between waited time and character. Names up to 18 characters fit one
   line; longer ones take two and replace the bottom line. Full brightness.
-- Idle: `BG queue waiting`, WiFi state and IP, dimmed and moved a few
+- Idle: `BG Notifier`, `Ready for pops` (`Not ready` while WiFi is
+  down), WiFi state and IP. The Pico is not told whether the player is
+  queued, so the screen must not suggest it. Dimmed and moved a few
   pixels every minute to limit OLED burn-in.
 - A panel missing at boot is looked for again every 5 s and logged on the
   serial console; it never stops the firmware from serving requests.

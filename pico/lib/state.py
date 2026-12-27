@@ -120,8 +120,9 @@ class PopState:
                     "big": fmt_duration(remaining) if remaining else "Expired!",
                     "foot": foot if len(body) == 1 else "",
                     "level": "bright"}
-        return {"title": "BG queue waiting",
-                "lines": ["WiFi OK" if wifi_ok else "WiFi down",
+        return {"title": "BG Notifier",
+                "lines": ["Ready for pops" if wifi_ok else "Not ready",
+                          "WiFi OK" if wifi_ok else "WiFi down",
                           str(ip or "no IP")[:LINE_CHARS]],
                 "shift": (int(now) // 60) % 4,
                 "level": "dim"}

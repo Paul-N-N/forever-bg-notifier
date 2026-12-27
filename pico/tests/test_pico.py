@@ -34,9 +34,10 @@ def test_fmt_and_wrap():
 def test_state_pop_lifecycle():
     st = PopState()
     idle = st.screen(100.0, "192.168.1.50", True)
-    assert idle["title"] == "BG queue waiting", idle
-    assert idle["lines"] == ["WiFi OK", "192.168.1.50"], idle
+    assert idle["title"] == "BG Notifier", idle
+    assert idle["lines"] == ["Ready for pops", "WiFi OK", "192.168.1.50"], idle
     assert idle["level"] == "dim", idle
+    assert st.screen(100.0, "", False)["lines"][:2] == ["Not ready", "WiFi down"]
     st.apply({"type": "pop", "map": "Warsong Gulch", "char": "Flano Wren",
               "waited": 754, "expires": 84}, now=1000.0)
     s = st.screen(1000.0)
@@ -49,14 +50,14 @@ def test_state_pop_lifecycle():
     assert st.screen(1084.0)["big"] == "Expired!"
     # clear_at = deadline (1084) + 10s hold
     assert st.screen(1093.9)["title"] == "QUEUE POPPED!"
-    assert st.screen(1094.0)["title"] == "BG queue waiting"
+    assert st.screen(1094.0)["title"] == "BG Notifier"
 
 
 def test_state_test_and_defaults():
     st = PopState()
     st.apply({"type": "test", "map": "Warsong Gulch", "char": "Flano"}, now=50.0)
     assert st.screen(50.0)["title"] == "TEST PING"
-    assert st.screen(60.0)["title"] == "BG queue waiting"  # 10s hold elapsed
+    assert st.screen(60.0)["title"] == "BG Notifier"  # 10s hold elapsed
     st.apply({"type": "pop", "map": "Arathi Basin"}, now=100.0)  # no expires
     assert st.screen(100.0)["big"] == "1:30"  # DEFAULT_EXPIRES=90
     st.apply({"type": "pop"}, now=0.0)  # missing fields must not crash
