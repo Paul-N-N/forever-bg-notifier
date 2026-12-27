@@ -6,6 +6,8 @@ DEFAULT_EXPIRES = 90   # seconds to accept, when the payload has none
 TEST_HOLD = 10         # seconds a test screen stays up
 EXPIRED_HOLD = 10      # extra seconds the expired pop stays on screen
 LINE_CHARS = 16        # 128px panel / 8px font
+TIGHT_CHARS = 18       # the same font drawn 7px apart
+FOOT_SECONDS = 3       # how long waited time / character each stay up
 
 
 def fmt_duration(seconds):
@@ -96,27 +98,30 @@ class PopState:
             self.char = ""
             self.waited = 0
 
-    def lines(self, now, ip="", wifi_ok=True):
-        """Screen lines (max 6, each <=16 chars) for the given time."""
+    def screen(self, now, ip="", wifi_ok=True):
+        """What to draw at the given time (see Display.show)."""
         self.tick(now)
         if self.mode == "test":
-            out = ["TEST PING"]
-            out += wrap_words(self.map)
+            body = wrap_words(self.map)
             if self.char:
-                out.append(self.char[:LINE_CHARS])
-            return out[:6]
+                body.append(self.char[:LINE_CHARS])
+            return {"title": "TEST PING", "lines": body, "level": "bright"}
         if self.mode == "pop":
-            remaining = int(self.deadline - now)
-            if remaining < 0:
-                remaining = 0
-            out = ["QUEUE POPPED!"]
-            out += wrap_words(self.map)
-            out.append("Waited " + fmt_duration(self.waited))
-            out.append("Accept in " + fmt_duration(remaining)
-                       if remaining > 0 else "Expired!")
-            if self.char:
-                out.append(self.char[:LINE_CHARS])
-            return out[:6]
-        return ["BG queue: waiting",
-                "WiFi OK" if wifi_ok else "WiFi down",
-                str(ip or "no IP")[:LINE_CHARS]]
+            remaining = max(0, int(self.deadline - now))
+            body = [self.map]
+            if len(self.map) > TIGHT_CHARS:
+                body = wrap_words(self.map)
+            foot = "Waited " + fmt_duration(self.waited)
+            if self.char and (int(now) // FOOT_SECONDS) % 2:
+                foot = self.char[:TIGHT_CHARS]
+            return {"title": "QUEUE POPPED!",
+                    "bar": int(now) % 2 == 0,
+                    "lines": body,
+                    "big": fmt_duration(remaining) if remaining else "Expired!",
+                    "foot": foot if len(body) == 1 else "",
+                    "level": "bright"}
+        return {"title": "BG queue waiting",
+                "lines": ["WiFi OK" if wifi_ok else "WiFi down",
+                          str(ip or "no IP")[:LINE_CHARS]],
+                "shift": (int(now) // 60) % 4,
+                "level": "dim"}

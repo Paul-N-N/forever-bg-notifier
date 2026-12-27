@@ -27,7 +27,7 @@ player's own screenshots are never touched or uploaded.
   strip, posts a Discord webhook message @mentioning the configured user
   (map, character, waited, time-to-accept), and deletes the signal file
 - Optional Pico display: the companion also pushes each pop, as plain
-  HTTP on the LAN, to a Pico 2 W running a tiny MicroPython HTTP server
+  HTTP on the LAN, to a Pico W running a tiny MicroPython HTTP server
   that shows it on an SSD1306 OLED (see "Pico display link" below)
 - A signal is worth posting for 2 minutes after its screenshot was taken
   (the accept window is about 90 s). Within that time the companion posts
@@ -91,6 +91,19 @@ after expiry + 10 s; `test` payloads show a TEST PING screen for 10 s.
 `expires` is the time left when the companion sends it: `0` means already
 expired, and it is left out when the game reported no usable value (the
 Pico then assumes 90 s).
+
+Screen layout (128x64, made for two-colour panels whose top 16 pixel rows
+are yellow and the rest blue): one title line inside the top 16 rows,
+everything else from row 16 down, so no text crosses the colour split.
+- Pop: `QUEUE POPPED!` in a bar that flashes every second, the map name,
+  a large countdown (`Expired!` at zero), and a bottom line alternating
+  between waited time and character. Names up to 18 characters fit one
+  line; longer ones take two and replace the bottom line. Full brightness.
+- Idle: `BG queue waiting`, WiFi state and IP, dimmed and moved a few
+  pixels every minute to limit OLED burn-in.
+- A panel missing at boot is looked for again every 5 s and logged on the
+  serial console; it never stops the firmware from serving requests.
+
 The link is **plain HTTP on the trusted LAN only** — the ESP8285-clone
 WiFi stack cannot do TLS reliably, and doesn't need to: the companion
 owns all internet traffic. The push is independent of Discord: it is sent

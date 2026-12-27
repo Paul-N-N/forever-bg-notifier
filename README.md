@@ -85,8 +85,8 @@ configuration (webhook always **obfuscated** — id + last 4 of the token) and
 format warnings; `status.json` next to it is a heartbeat updated on
 startup/post/failure.
 
-**Optional: Pico OLED display.** A Raspberry Pi Pico 2 W (ESP8285
-clone included) wired to a SSD1306 OLED can show each pop on your desk
+**Optional: Pico OLED display.** A Raspberry Pi Pico W (tested on
+an RP2040 clone with an ESP8285 WiFi chip) wired to a SSD1306 OLED can show each pop on your desk
 in addition to the Discord ping — the companion pushes the payload to
 the Pico over plain HTTP on your LAN (no TLS needed; the Pico never
 talks to the internet). Firmware, wiring, and setup live in
@@ -178,7 +178,7 @@ warnings, no posting).
 ```
 ForeverBGNotifier/    addon (Interface 16001): queue detection + screenshot signal + Settings panel
 go-companion/         Go companion (Windows exe): watches Screenshots, decodes the strip, posts to Discord
-pico/                  Pico 2 W MicroPython firmware: SSD1306 OLED queue-pop display (LAN HTTP push)
+pico/                  Pico W MicroPython firmware: SSD1306 OLED queue-pop display (LAN HTTP push)
 assets/               screenshots used in this README
 SPEC.md               living spec: behaviour, wire protocol, constraints
 AGENTS.md             instructions for AI coding agents working in this repo

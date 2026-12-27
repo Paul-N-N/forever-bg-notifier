@@ -310,7 +310,9 @@ class FakeDisplay:
         self.shown = []
 
     def show(self, lines):
-        self.shown.append((Clock.ms, list(lines)))
+        if not isinstance(lines, dict):
+            lines = {"title": lines[0], "lines": lines[1:]}
+        self.shown.append((Clock.ms, lines))
 
 
 class FakeNet:
@@ -364,20 +366,20 @@ def test_pop_shows_before_the_reply_is_sent():
     pop = request('{"type":"pop","map":"Alterac","expires":60}')
     _, net, display = run_serve([(1000, pop)], 2000)
     before = display.shown[:net.responded[0][1]]
-    assert before[-1][1][0] == "QUEUE POPPED!", before[-1]
+    assert before[-1][1]["title"] == "QUEUE POPPED!", before[-1]
 
 
 def test_countdown_survives_the_clock_wrap():
     Clock.ms = TICKS_PERIOD - 20000  # wraps 20s from now
     pop = request('{"type":"pop","map":"Alterac","expires":60}')
     _, _, display = run_serve([(1000, pop)], 90000)
-    assert display.shown[-1][1][0] == "BG queue: waiting", display.shown[-1]
+    assert display.shown[-1][1]["title"] == "BG queue waiting", display.shown[-1]
 
 
 def test_expired_pop_is_not_given_a_new_countdown():
     st = PopState()
     st.apply({"type": "pop", "map": "Alterac", "expires": 0}, 100)
-    assert "Expired!" in st.lines(100), st.lines(100)
+    assert st.screen(100)["big"] == "Expired!", st.screen(100)
 
 
 def test_firmware_survives_a_network_error():
@@ -436,6 +438,7 @@ def test_display_recovers_from_a_glitch():
     d = mod.Display.__new__(mod.Display)
     d.buf, d.ok, d.last = Panel(), True, None
     d.broken = False
+    d.level = None
     d.buf.broken = True
     d.show(["a"])  # must not raise
     if d.buf is not None:

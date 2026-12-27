@@ -1,7 +1,8 @@
 # Pico OLED display (optional companion target)
 
 Shows battleground queue pops on a SSD1306 OLED attached to a
-Raspberry Pi Pico 2 W (ESP8285-based clone), in addition to the
+Raspberry Pi Pico W (tested on an "RP2040 Pico W-2023" clone with an
+ESP8285 WiFi chip), in addition to the
 Discord webhook ping. The PC companion pushes each pop to the Pico
 over plain HTTP on your LAN — no TLS (the clone's WiFi stack can't do
 HTTPS reliably, and doesn't need to: the companion owns all internet
@@ -15,7 +16,7 @@ Companion (PC) ──POST /pop (JSON + X-FBN-Token)──▶ Pico HTTP server :8
 
 Payload: `{"type","map","char","waited","expires","queueType"}` — the
 same fields as the Discord ping. The Pico replies `200` and shows the
-map, waited time, and a locally ticking accept countdown; a `test`
+map, waited time, character, and a large ticking accept countdown; a `test`
 signal shows a TEST PING screen for 10 s. Wrong/missing token → `401`,
 nothing displayed.
 

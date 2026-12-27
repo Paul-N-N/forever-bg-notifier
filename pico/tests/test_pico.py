@@ -8,6 +8,7 @@ exercised on a PC exactly like BabyScout's host tests.
 
 import importlib
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -32,33 +33,39 @@ def test_fmt_and_wrap():
 
 def test_state_pop_lifecycle():
     st = PopState()
-    assert st.lines(100.0, "192.168.1.50", True) == [
-        "BG queue: waiting", "WiFi OK", "192.168.1.50"]
+    idle = st.screen(100.0, "192.168.1.50", True)
+    assert idle["title"] == "BG queue waiting", idle
+    assert idle["lines"] == ["WiFi OK", "192.168.1.50"], idle
+    assert idle["level"] == "dim", idle
     st.apply({"type": "pop", "map": "Warsong Gulch", "char": "Flano Wren",
               "waited": 754, "expires": 84}, now=1000.0)
-    lines = st.lines(1000.0, "", True)
-    assert lines[0] == "QUEUE POPPED!", lines
-    assert "Warsong Gulch" in lines, lines
-    assert "Waited 12:34" in lines, lines
-    assert "Accept in 1:24" in lines, lines
-    assert "Flano Wren" in lines, lines
-    assert "Accept in 0:01" in st.lines(1083.0, "", True)
-    assert "Expired!" in st.lines(1084.0, "", True)
+    s = st.screen(1000.0)
+    assert s["title"] == "QUEUE POPPED!" and s["level"] == "bright", s
+    assert s["lines"] == ["Warsong Gulch"] and s["big"] == "1:24", s
+    seen = [st.screen(1000.0 + i) for i in range(6)]
+    assert {x["foot"] for x in seen} == {"Waited 12:34", "Flano Wren"}, seen
+    assert seen[0]["bar"] != seen[1]["bar"], "the bar should flash"
+    assert st.screen(1083.0)["big"] == "0:01"
+    assert st.screen(1084.0)["big"] == "Expired!"
     # clear_at = deadline (1084) + 10s hold
-    assert "QUEUE POPPED!" in st.lines(1093.9, "", True)
-    assert st.lines(1094.0, "", True)[0] == "BG queue: waiting"
+    assert st.screen(1093.9)["title"] == "QUEUE POPPED!"
+    assert st.screen(1094.0)["title"] == "BG queue waiting"
 
 
 def test_state_test_and_defaults():
     st = PopState()
     st.apply({"type": "test", "map": "Warsong Gulch", "char": "Flano"}, now=50.0)
-    assert st.lines(50.0)[0] == "TEST PING"
-    assert st.lines(60.0)[0] == "BG queue: waiting"  # 10s hold elapsed
+    assert st.screen(50.0)["title"] == "TEST PING"
+    assert st.screen(60.0)["title"] == "BG queue waiting"  # 10s hold elapsed
     st.apply({"type": "pop", "map": "Arathi Basin"}, now=100.0)  # no expires
-    assert "Accept in 1:30" in st.lines(100.0)  # DEFAULT_EXPIRES=90
+    assert st.screen(100.0)["big"] == "1:30"  # DEFAULT_EXPIRES=90
     st.apply({"type": "pop"}, now=0.0)  # missing fields must not crash
-    lines = st.lines(0.0, "", False)
-    assert "Battleground" in lines and "WiFi down" not in lines, lines
+    assert st.screen(0.0, "", False)["lines"] == ["Battleground"]
+
+
+def test_idle_screen_moves():
+    st = PopState()
+    assert len({st.screen(m * 60)["shift"] for m in range(4)}) == 4
 
 
 def _raw(method="POST", path="/pop", token="s3cr3t", body=b""):
@@ -109,25 +116,45 @@ class _FakeI2C:
         return list(_FakeI2C.scan_result)
 
 
-class _FakeSSD1306:
-    def __init__(self, w, h, i2c, addr):
-        self.calls = []
-        self.width = w
+class _FakeFrame:
+    """Records text and rectangles; a glyph is a solid 8x8 block."""
 
-    def contrast(self, v):
-        self.calls.append(("contrast", v))
+    def __init__(self, *a):
+        self.calls = []
 
     def fill(self, v):
-        self.calls.append(("fill", v))
+        self.calls = []
 
     def text(self, s, x, y, c):
-        self.calls.append(("text", s, x, y))
+        self.calls.append(("text", s, x, y, len(s) * 8, 8))
+
+    def fill_rect(self, x, y, w, h, c):
+        self.calls.append(("rect", "", x, y, w, h))
+
+    def pixel(self, x, y):
+        return 1
+
+
+class _FakeSSD1306(_FakeFrame):
+    def __init__(self, w, h, i2c, addr):
+        super().__init__()
+        self.levels = []
+        self.shows = 0
+
+    def contrast(self, v):
+        self.levels.append(v)
 
     def show(self):
-        self.calls.append(("show",))
+        self.shows += 1
 
 
-def test_display_wrapper():
+class _Ticks:
+    ms = 0
+
+
+def _display(scan):
+    time.ticks_ms = lambda: _Ticks.ms
+    time.ticks_diff = lambda a, b: a - b
     machine = types.ModuleType("machine")
     machine.Pin = _FakePin
     machine.I2C = _FakeI2C
@@ -135,23 +162,77 @@ def test_display_wrapper():
     ssd = types.ModuleType("lib.ssd1306")
     ssd.SSD1306_I2C = _FakeSSD1306
     sys.modules["lib.ssd1306"] = ssd
-    display_mod = importlib.import_module("lib.display")
+    fb = types.ModuleType("framebuf")
+    fb.FrameBuffer, fb.MONO_VLSB = _FakeFrame, 0
+    sys.modules["framebuf"] = fb
+    _FakeI2C.scan_result = scan
+    return importlib.import_module("lib.display").Display()
 
-    _FakeI2C.scan_result = [0x3C]
-    d = display_mod.Display()
+
+def test_display_skips_unchanged_screens():
+    d = _display([0x3C])
     assert d.ok, "display should init against the fake bus"
-    d.show(["QUEUE POPPED!", "Warsong Gulch"])
-    n_calls = len(d.buf.calls)
-    d.show(["QUEUE POPPED!", "Warsong Gulch"])  # unchanged: no redraw
-    assert len(d.buf.calls) == n_calls
-    d.show(["x" * 40])  # truncated to 16 chars
-    texts = [c for c in d.buf.calls if c[0] == "text"]
-    assert texts[-1][1] == "x" * 16, texts[-1]
+    d.show(["BG Notifier", "starting..."])
+    d.show(["BG Notifier", "starting..."])
+    assert d.buf.shows == 1
 
-    _FakeI2C.scan_result = []  # nothing on the bus: silent no-op
-    d2 = display_mod.Display()
-    assert not d2.ok
-    d2.show(["anything"])  # must not raise
+
+def test_display_layout_respects_the_colour_split():
+    d = _display([0x3C])
+    screens = [["BG Notifier", "WiFi: joining", "x" * 16]]
+    for kind in ("pop", "test"):
+        for name in ("Warsong Gulch", "Darkspear Islands", "x" * 18,
+                     "The Battle for Gilneas City"):
+            st = PopState()
+            st.apply({"type": kind, "map": name, "char": "Flano Wren",
+                      "waited": 754, "expires": 5}, 0)
+            screens += [st.screen(t) for t in range(9)]
+    st = PopState()
+    screens += [st.screen(m * 60, "192.168.100.200") for m in range(4)]
+    for s in screens:
+        d.show(s)
+        assert not d.broken, s
+        assert d.buf.calls, s
+        for call in d.buf.calls:
+            _, _, x, y, w, h = call
+            assert x >= 0 and y >= 0 and y + h <= 64, (s, call)
+            # A tight glyph's blank last column may fall off the edge.
+            assert x + w <= 129, (s, call)
+            assert y + h <= 16 or y >= 16, (s, call)
+        rows = sorted({(c[3], c[3] + c[5]) for c in d.buf.calls
+                       if c[0] == "text"})
+        for (_, end), (start, _) in zip(rows, rows[1:]):
+            assert end <= start, ("lines overlap", s, rows)
+
+
+def test_display_full_map_name_on_one_line():
+    d = _display([0x3C])
+    st = PopState()
+    st.apply({"type": "pop", "map": "Darkspear Islands"}, 0)
+    d.show(st.screen(0))
+    row = [c[1] for c in d.buf.calls if c[0] == "text" and c[3] == 17]
+    assert "".join(row) == "Darkspear Islands", row
+
+
+def test_display_brightness():
+    d = _display([0x3C])
+    st = PopState()
+    d.show(st.screen(0))
+    st.apply({"type": "pop"}, 0)
+    d.show(st.screen(0))
+    assert d.buf.levels == [0x10, 0xFF], d.buf.levels
+
+
+def test_display_found_later():
+    d = _display([])
+    assert not d.ok
+    d.show(["anything"])  # must not raise
+    _FakeI2C.scan_result = [0x3D]
+    d.show(["too soon"])
+    assert not d.ok
+    _Ticks.ms += 5000
+    d.show(["now"])
+    assert d.ok and d.buf.shows == 1
 
 
 def test_request_complete():
@@ -167,10 +248,7 @@ def test_request_complete():
 
 
 if __name__ == "__main__":
-    test_fmt_and_wrap()
-    test_state_pop_lifecycle()
-    test_state_test_and_defaults()
-    test_http_handler()
-    test_display_wrapper()
-    test_request_complete()
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
     print("pico host tests OK")

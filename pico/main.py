@@ -79,13 +79,13 @@ def connect_wifi(net, display, secrets):
     """Try each configured SSID once. Returns True when joined."""
     ssids = secrets.get("ssids") or {}
     if not ssids:
-        display.show(["Forever BG Notifier", "No WiFi configured",
+        display.show(["BG Notifier", "No WiFi configured",
                       "see secrets.json"])
         time.sleep(5)
         return False
     for ssid, password in ssids.items():
         print("WiFi: joining", ssid)
-        display.show(["Forever BG Notifier", "WiFi: joining",
+        display.show(["BG Notifier", "WiFi: joining",
                       str(ssid)[:16]])
         try:
             ok = net.connect(ssid, password)
@@ -95,10 +95,10 @@ def connect_wifi(net, display, secrets):
         if ok:
             ip = net.ip()
             print("WiFi: connected", ip)
-            display.show(["Forever BG Notifier", "WiFi OK", ip[:16]])
+            display.show(["BG Notifier", "WiFi OK", ip[:16]])
             time.sleep(1)
             return True
-    display.show(["Forever BG Notifier", "WiFi failed", "retrying..."])
+    display.show(["BG Notifier", "WiFi failed", "retrying..."])
     print("WiFi: all SSIDs failed; retrying")
     time.sleep(5)
     return False
@@ -121,7 +121,7 @@ def serve(net, display, state, token, led):
             if raw:
                 resp = handle_request(raw, state, token, _now())
                 # Draw first: replying can take a while on the ESP.
-                display.show(state.lines(_now(), net.ip(), net.isconnected()))
+                display.show(state.screen(_now(), net.ip(), net.isconnected()))
                 print("request:", resp.split(b"\r\n", 1)[0].decode())
                 net.respond(handle, resp)
                 last_activity = _now()
@@ -147,7 +147,7 @@ def serve(net, display, state, token, led):
                         led.toggle()
                     except Exception:
                         pass
-                display.show(state.lines(now, net.ip(), net.isconnected()))
+                display.show(state.screen(now, net.ip(), net.isconnected()))
     finally:
         net.close_server()
 
@@ -159,7 +159,7 @@ def main():
     secrets = load_secrets()
     token = str(secrets.get("token") or "")
     state = PopState()
-    display.show(["Forever BG Notifier", "starting..."])
+    display.show(["BG Notifier", "starting..."])
     net = make_net()
     print("net backend:", type(net).__name__)
     while True:

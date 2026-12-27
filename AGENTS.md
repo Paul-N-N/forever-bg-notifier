@@ -26,7 +26,7 @@ windowed and fullscreen).
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
   strip codec), `testdata/` fixtures, `QUICKSTART.txt`
-- `pico/` — Pico 2 W MicroPython firmware (main.py HTTP server, lib/
+- `pico/` — Pico W (RP2040 + ESP8285 clone) MicroPython firmware (main.py HTTP server, lib/
   display+state+http logic, wiring.md, secrets.example.json)
 - `assets/` — screenshots used in README
 - `SPEC.md` — behaviour + wire protocol source of truth; `README.md` —
