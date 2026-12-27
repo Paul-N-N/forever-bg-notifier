@@ -29,6 +29,10 @@ player's own screenshots are never touched or uploaded.
 - Optional Pico display: the companion also pushes each pop and a heartbeat, as plain
   HTTP on the LAN, to a Pico W running a tiny MicroPython HTTP server
   that shows it on an SSD1306 OLED (see "Pico display link" below)
+- Optional tablet display: the same pushes to a second address, meant for the
+  separate desk-companion agent (see "Tablet display link" below)
+- Optional ntfy push: one phone notification per pop through an ntfy server
+  (see "ntfy push" below)
 - A signal is worth posting for 2 minutes after its screenshot was taken
   (the accept window is about 90 s). Within that time the companion posts
   signals already waiting at startup, and retries a post that failed on a
@@ -40,8 +44,8 @@ player's own screenshots are never touched or uploaded.
 - `--once` does the same startup handling and a single scan, then exits;
   `--dry-run` decodes and logs but never posts or deletes
 - Config via local `config.json` (webhook URL, mention user ID,
-  screenshots dir, poll interval, delete-after-post); `--status`,
-  `--test-discord`, `--dry-run`, `--once`, `--self-test` diagnostics;
+  screenshots dir, poll interval, delete-after-post, ntfy, displays);
+  `--status`, `--test-discord`, `--test-ntfy`, `--test-pico`, `--test-tablet`, `--dry-run`, `--once`, `--self-test` diagnostics;
   timestamped `[warn]`/`[error]` log lines
 
 ## Wire protocol (v1)
@@ -139,6 +143,33 @@ owns all internet traffic. After replying, the Pico lets the client close
 the connection and closes it itself only if that takes longer than 300 ms
 (the WiFi chip reuses connection numbers at once).
 
+## Tablet display link (LAN push)
+`tablet_url` and `tablet_token` name a second display that gets exactly the
+same `/pop` and `/ping` requests, headers and delivery rules as the Pico. It
+is meant for the desk-companion agent on the same PC or LAN; its `send_token`
+goes in `tablet_token`. Any receiver of this link must follow the Pico's
+rules above. Each display has its own deliveries, retries, heartbeat and
+`status.json` entry, so one that is missing never delays the other.
+`--test-tablet` sends one test push.
+
+## ntfy push
+Set `ntfy_url` (the server's address, without the topic) and `ntfy_topic`;
+`ntfy_token` is an access token for a protected topic. Empty = off. Discord
+stays required: the signal file is still deleted after the Discord post.
+
+- One message per pop: title `Queue popped: <map>`, then character, time
+  waited and time left, at priority 5 (max). Tests use priority 3.
+- Published as JSON to the server's root address, so names with accents need
+  no special encoding and the topic is not in an address or a log.
+- Independent of Discord and the displays, with the displays' delivery rules:
+  network errors, 5xx and 429 are tried again until the accept window closes,
+  other answers are final. An attempt whose answer was lost can ring twice.
+- An answer counts only if it is ntfy's own (JSON with an `id`). Redirects are
+  not followed: an `http://` address sent on to `https://` would turn the
+  message into a page request that looks like a success.
+- `--test-ntfy` sends one test; `--status` asks the server's `/v1/health`,
+  which does not check the topic or token. The token is never printed.
+
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows
 exe is the shipped binary); Pico firmware in MicroPython (raw `socket` HTTP
@@ -156,6 +187,7 @@ the only channel out of the game; the companion owns all Discord I/O.
   `secrets.example.json` (placeholder values) and synthetic test
   webhooks are committed. The Pico `pico_token` is a shared LAN secret
   stored in both `config.json` and the Pico's `secrets.json`.
+  `ntfy_token` and `tablet_token` live only in `config.json`.
 - Forever queues are battlegrounds; a `confirm` transition is a pop.
   There is no arena/skirmish queue to filter.
 - User's own screenshots are never read beyond the strip check, never

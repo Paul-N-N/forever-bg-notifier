@@ -6,5 +6,10 @@
   "delete_after_post": true,
   "dry_run": false,
   "pico_url": "",
-  "pico_token": ""
+  "pico_token": "",
+  "tablet_url": "",
+  "tablet_token": "",
+  "ntfy_url": "",
+  "ntfy_topic": "",
+  "ntfy_token": ""
 }

@@ -78,6 +78,9 @@ never stores your webhook. Prefer manual setup? Copy
 | `delete_after_post` | Delete signal screenshots after posting (default true) |
 | `pico_url` | Optional: Pico OLED display push URL, e.g. `http://192.168.1.50:8080/pop` (empty = disabled). Plain HTTP on your LAN only |
 | `pico_token` | Shared secret sent as `X-FBN-Token` to the Pico (must match its `secrets.json`) |
+| `tablet_url`, `tablet_token` | Optional: a second display that takes the same requests as the Pico, such as a tablet running the desk-companion agent, e.g. `http://127.0.0.1:8090/pop` |
+| `ntfy_url`, `ntfy_topic` | Optional: phone push through an [ntfy](https://ntfy.sh) server: its address without the topic, e.g. `https://ntfy.example.com`, and the topic name. Both are needed |
+| `ntfy_token` | ntfy access token, if the topic is protected |
 
 `config.json` contains your webhook secret — it's gitignored; treat it like
 a password. Run the companion with `--status` any time to see the effective
@@ -92,6 +95,11 @@ the Pico over plain HTTP on your LAN (no TLS needed; the Pico never
 talks to the internet). Firmware, wiring, and setup live in
 [`pico/`](pico/README.md): give the Pico a DHCP reservation, set
 `pico_url`/`pico_token` above, and test with `--test-pico`.
+
+**Optional: ntfy.** Each pop can also ring your phone through ntfy, at the
+highest priority and independently of Discord (which is still required). Set
+the `ntfy_*` fields and test with `--test-ntfy`. The message holds the map,
+your character's name, and the time waited and left.
 
 All upgrades note: older versions could also store the webhook in the addon
 (`/fbgn webhook`). That storing is gone — on first load the addon clears any
@@ -125,8 +133,9 @@ below drive the same settings:
 
 Companion flags: `--dry-run` (decode + log; nothing is posted or
 deleted), `--once` (post any signal from the last 2 minutes, then exit), `--self-test` (codec round-trip check),
-`--test-discord`, `--test-pico` (Pico display only), `--status` (config summary with obfuscated webhook +
-warnings, and whether the Pico answers; no posting).
+`--test-discord`, `--test-pico`, `--test-tablet`, `--test-ntfy` (one test to that
+receiver only), `--status` (config summary with obfuscated webhook +
+warnings, and whether the displays and the ntfy server answer; no posting).
 
 ## Notes & limitations
 

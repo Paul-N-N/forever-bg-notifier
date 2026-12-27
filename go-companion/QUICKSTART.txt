@@ -24,9 +24,17 @@ Optional -- Pico OLED display:
    Check it with --test-pico. The Pico shows "Ready for pops" while the
    companion is running.
 
+Optional -- phone push through ntfy:
+   Add to config.json and restart the companion (the token only if your
+   topic is protected):
+     "ntfy_url": "https://ntfy.example.com",
+     "ntfy_topic": "your-topic",
+     "ntfy_token": "tk_..."
+   Check it with --test-ntfy.
+
 Manual config: copy config.example.json to config.json and edit instead.
 Flags: --status (summary, webhook obfuscated), --test-discord,
---test-pico, --dry-run, --once, --self-test, --config <path>.
+--test-pico, --test-tablet, --test-ntfy, --dry-run, --once, --self-test, --config <path>.
 
 Notes:
 - The companion only reads the encoded strip in the top rows of new

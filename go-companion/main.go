@@ -49,13 +49,18 @@ type Config struct {
 	DryRun          *bool   `json:"dry_run"`
 	PicoURL         string  `json:"pico_url,omitempty"`
 	PicoToken       string  `json:"pico_token,omitempty"`
+	TabletURL       string  `json:"tablet_url,omitempty"`
+	TabletToken     string  `json:"tablet_token,omitempty"`
+	NtfyURL         string  `json:"ntfy_url,omitempty"`
+	NtfyTopic       string  `json:"ntfy_topic,omitempty"`
+	NtfyToken       string  `json:"ntfy_token,omitempty"`
 
 	configPath string
 	configDir  string
 	shotsDir   string
 
-	mu         sync.Mutex // guards the fields below, status.json and "seen"
-	picoLast   string
+	mu         sync.Mutex        // guards the fields below, status.json and "seen"
+	linkStatus map[string]string // by name: pico, tablet, ntfy
 	lastEvent  string
 	lastDetail string
 }
@@ -204,8 +209,12 @@ func saveStatus(cfg *Config) {
 		"mention_user_id_set":  isDigits(uid),
 		"companion_version":    companionVersion,
 		"dry_run":              boolVal(cfg.DryRun, false),
-		"pico_configured":      strings.TrimSpace(cfg.PicoURL) != "",
-		"pico_status":          cfg.picoLast,
+		"pico_configured":      picoDisplay(cfg).enabled(),
+		"pico_status":          cfg.linkStatus["pico"],
+		"tablet_configured":    tabletDisplay(cfg).enabled(),
+		"tablet_status":        cfg.linkStatus["tablet"],
+		"ntfy_configured":      ntfyEnabled(cfg),
+		"ntfy_status":          cfg.linkStatus["ntfy"],
 	}
 	raw, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
@@ -544,14 +553,15 @@ func adjustExpires(payload map[string]any, path string) {
 // them are delivered or given up on.
 func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 	var wg sync.WaitGroup
-	startScan(cfg, shotsDir, seen, dryRun, picoOnceWindow, &wg)
+	startScan(cfg, shotsDir, seen, dryRun, onceWindow, &wg)
 	wg.Wait()
 }
 
 // startScan decodes new signals and delivers each in the background, so
-// a slow Discord or Pico never holds up the next pop. seen is guarded
-// by cfg.mu. picoLimit caps the Pico retries (0 = until the pop ends).
-func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, picoLimit time.Duration, wg *sync.WaitGroup) {
+// a slow receiver never holds up the next pop or another receiver. seen
+// is guarded by cfg.mu. limit caps the display and ntfy retries (0 =
+// until the pop ends).
+func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, limit time.Duration, wg *sync.WaitGroup) {
 	if cfg.shotsDir != shotsDir {
 		cfg.shotsDir = shotsDir
 	}
@@ -603,25 +613,37 @@ func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, 
 			_, effUID := discordConfig(cfg)
 			raw, _ := json.Marshal(buildDiscordBody(payload, effUID, cfg))
 			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
-			if picoEnabled(cfg) {
-				raw, _ := json.Marshal(picoPayload(payload))
-				fmt.Printf("[dry-run] would post to pico: %s\n", truncate(string(raw), 400))
+			for _, d := range displays(cfg) {
+				raw, _ := json.Marshal(displayPayload(payload))
+				fmt.Printf("[dry-run] would post to %s: %s\n", d.name, truncate(string(raw), 400))
+			}
+			if ntfyEnabled(cfg) {
+				fmt.Printf("[dry-run] would push to ntfy: %v\n", ntfyMessage(cfg, payload)["title"])
 			}
 			continue // nothing was posted, so the file stays
 		}
 		// Once per signal, even if Discord is retried on a later scan.
-		if picoEnabled(cfg) && claim("pico|"+finalKey) {
+		push := func(name string, send func() error) {
+			if !claim(name + "|" + finalKey) {
+				return
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				if err := sendPico(cfg, finalKey, payload, picoLimit); err != nil {
-					errorf("pico: %s not shown: %v", strField(payload, "map"), err)
-					setPicoStatus(cfg, "failed")
+				if err := send(); err != nil {
+					errorf("%s: %s not delivered: %v", name, strField(payload, "map"), err)
+					setLinkStatus(cfg, name, "failed")
 					return
 				}
-				fmt.Printf("[%s] pico: posted %s to display\n", time.Now().Format("15:04:05"), strField(payload, "map"))
-				setPicoStatus(cfg, "posted")
+				fmt.Printf("[%s] %s: posted %s\n", time.Now().Format("15:04:05"), name, strField(payload, "map"))
+				setLinkStatus(cfg, name, "posted")
 			}()
+		}
+		for _, d := range displays(cfg) {
+			push(d.name, func() error { return d.send(finalKey, payload, limit) })
+		}
+		if ntfyEnabled(cfg) {
+			push("ntfy", func() error { return sendNtfy(cfg, payload, limit) })
 		}
 		wg.Add(1)
 		go func() {
@@ -749,15 +771,30 @@ func printStatus(cfg *Config) int {
 	} else {
 		fmt.Println("screenshots_dir: NOT FOUND (set screenshots_dir in config.json)")
 	}
-	if strings.TrimSpace(cfg.PicoURL) != "" {
-		fmt.Printf("pico_url: %s (token %s)\n", cfg.PicoURL, map[bool]string{true: "set", false: "not set"}[strings.TrimSpace(cfg.PicoToken) != ""])
-		if version, err := pingPico(cfg); err == nil {
-			fmt.Printf("pico: answering (firmware %s)\n", valueOr(version, "unknown"))
-		} else {
-			fmt.Printf("pico: WARNING not answering: %v\n", err)
+	setOrNot := map[bool]string{true: "set", false: "not set"}
+	for _, d := range []display{picoDisplay(cfg), tabletDisplay(cfg)} {
+		if !d.enabled() {
+			fmt.Printf("%s_url: not configured (optional display disabled)\n", d.name)
+			continue
 		}
+		fmt.Printf("%s_url: %s (token %s)\n", d.name, d.url, setOrNot[d.token != ""])
+		if version, err := d.ping(); err == nil {
+			fmt.Printf("%s: answering (version %s)\n", d.name, valueOr(version, "unknown"))
+		} else {
+			fmt.Printf("%s: WARNING not answering: %v\n", d.name, err)
+		}
+	}
+	if ntfyEnabled(cfg) {
+		fmt.Printf("ntfy_url: %s (topic set, token %s)\n", ntfyServer(cfg), setOrNot[strings.TrimSpace(cfg.NtfyToken) != ""])
+		if err := ntfyHealth(cfg); err == nil {
+			fmt.Println("ntfy: server answering (topic and token not checked; use --test-ntfy)")
+		} else {
+			fmt.Printf("ntfy: WARNING: %v\n", err)
+		}
+	} else if strings.TrimSpace(cfg.NtfyURL+cfg.NtfyTopic) != "" {
+		fmt.Println("ntfy: WARNING off, it needs both ntfy_url and ntfy_topic")
 	} else {
-		fmt.Println("pico_url: not configured (optional Pico OLED display disabled)")
+		fmt.Println("ntfy_url: not configured (optional phone push disabled)")
 	}
 	fmt.Printf("poll_seconds: %v  dry_run: %v  delete_after_post: %v\n",
 		cfg.PollSeconds, boolVal(cfg.DryRun, false), boolVal(cfg.DeleteAfterPost, true))
@@ -930,6 +967,8 @@ func run(args []string) int {
 	dryRunFlag := fs.Bool("dry-run", false, "decode and log, but do not post to Discord")
 	testDiscordFlag := fs.Bool("test-discord", false, "send one test ping to Discord and exit")
 	testPicoFlag := fs.Bool("test-pico", false, "send one test ping to the Pico display and exit")
+	testTabletFlag := fs.Bool("test-tablet", false, "send one test ping to the tablet display and exit")
+	testNtfyFlag := fs.Bool("test-ntfy", false, "send one test push to ntfy and exit")
 	statusFlag := fs.Bool("status", false, "print config/status summary and exit")
 	selfTestFlag := fs.Bool("self-test", false, "run the encode/decode fixture test and exit")
 	onceFlag := fs.Bool("once", false, "one scan pass and exit")
@@ -971,20 +1010,33 @@ func run(args []string) int {
 		return 1
 	}
 
-	if *testPicoFlag {
-		if strings.TrimSpace(cfg.PicoURL) == "" {
-			fmt.Fprintln(os.Stderr, "No pico_url configured. Set pico_url (and pico_token) in config.json.")
-			return 2
-		}
-		body := map[string]any{"type": "test", "map": "Warsong Gulch", "char": "Companion"}
-		err := sendPico(cfg, "", body, picoOnceWindow)
+	testSignal := map[string]any{"type": "test", "map": "Warsong Gulch", "char": "Companion"}
+	testResult := func(name string, err error) int {
 		if err == nil {
-			fmt.Println("test ping sent to pico")
+			fmt.Printf("test ping sent to %s\n", name)
 			return 0
 		}
-		errorf("pico: %v", err)
+		errorf("%s: %v", name, err)
 		fmt.Println("test ping FAILED (see above)")
 		return 1
+	}
+	if *testPicoFlag || *testTabletFlag {
+		d := picoDisplay(cfg)
+		if *testTabletFlag {
+			d = tabletDisplay(cfg)
+		}
+		if !d.enabled() {
+			fmt.Fprintf(os.Stderr, "No %[1]s_url configured. Set %[1]s_url (and %[1]s_token) in config.json.\n", d.name)
+			return 2
+		}
+		return testResult(d.name, d.send("", testSignal, onceWindow))
+	}
+	if *testNtfyFlag {
+		if !ntfyEnabled(cfg) {
+			fmt.Fprintln(os.Stderr, "ntfy is not configured. Set ntfy_url and ntfy_topic (and ntfy_token) in config.json.")
+			return 2
+		}
+		return testResult("ntfy", sendNtfy(cfg, testSignal, onceWindow))
 	}
 
 	// First-run setup wizard (watch mode only, interactive terminal).
@@ -1028,8 +1080,11 @@ func run(args []string) int {
 	fmt.Printf("Watching %s every %gs (%s). Ctrl-C to stop.\n", shotsDir, poll, mode)
 	fmt.Printf("webhook: %s | mention_user_id: %s\n", obfuscateWebhook(cfg.WebhookURL),
 		valueOr(cfg.MentionUserID, "(not set)"))
-	if strings.TrimSpace(cfg.PicoURL) != "" {
-		fmt.Printf("pico: %s\n", cfg.PicoURL)
+	for _, d := range displays(cfg) {
+		fmt.Printf("%s: %s\n", d.name, d.url)
+	}
+	if ntfyEnabled(cfg) {
+		fmt.Printf("ntfy: %s\n", ntfyServer(cfg))
 	}
 	writeStatus(cfg, "startup", shotsDir)
 
@@ -1045,8 +1100,10 @@ func run(args []string) int {
 		scanOnce(cfg, shotsDir, seen, dryRun)
 		return 0
 	}
-	if picoEnabled(cfg) && !dryRun {
-		go watchPico(cfg, nil)
+	if !dryRun {
+		for _, d := range displays(cfg) {
+			go watchDisplay(cfg, d, nil)
+		}
 	}
 	var wg sync.WaitGroup
 	for {

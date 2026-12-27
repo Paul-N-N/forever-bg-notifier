@@ -20,7 +20,7 @@ Before tagging, set the same version in `ForeverBGNotifier.toc`,
 ## Testing
 All suites must pass before declaring done: Go unit tests (fixtures incl.
 scaled grid and the 11.25px-pitch seam regression; mock Discord and mock
-Pico via httptest — never hit real Discord) and the Pico host tests
+displays and ntfy via httptest — never hit the real ones) and the Pico host tests
 (mocked `machine`/UART/display). In-game and on-bench (Pico flash, OLED,
 WiFi) behaviour is manual-only (document in commit/PR what was tested,
 windowed and fullscreen).
@@ -29,7 +29,7 @@ windowed and fullscreen).
 - `ForeverBGNotifier/` — addon (Core.lua: detection + strip encoding,
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
-  strip codec, pico.go: Pico display link), `testdata/` fixtures, `QUICKSTART.txt`
+  strip codec, display.go: Pico and tablet display link, ntfy.go: phone push), `testdata/` fixtures, `QUICKSTART.txt`
 - `pico/` — Pico W (RP2040 + ESP8285 clone) MicroPython firmware (main.py HTTP server, lib/
   display+state+http logic, wiring.md, secrets.example.json)
 - `assets/` — screenshots used in README
@@ -72,7 +72,7 @@ all `[warn]`/`[error]` lines: `[HH:MM:SS]`.
 ### 🚫 Never
 - Commit secrets, tokens, real `config.json` values, `status.json`,
   SavedVariables (`WTF`), or the Pico's `secrets.json`; commit webhook
-  URLs or the Pico token (local config only)
+  URLs or the Pico, tablet or ntfy tokens (local config only)
 - Store the Discord webhook/user ID in the addon or its SavedVariables
 - Edit generated/vendor directories by hand (`dist/` packaging output)
 - Delete or skip a failing test to make CI pass

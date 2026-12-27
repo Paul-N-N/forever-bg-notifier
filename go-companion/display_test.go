@@ -46,18 +46,18 @@ func picoStub(t *testing.T, statuses ...int) (string, func() []picoHit) {
 	}
 }
 
-func fastPico(t *testing.T, retry, beat time.Duration) {
+func fastLinks(t *testing.T, retry, beat time.Duration) {
 	t.Helper()
-	oldRetry, oldBeat := picoRetryDelay, picoHeartbeat
-	picoRetryDelay, picoHeartbeat = retry, beat
-	t.Cleanup(func() { picoRetryDelay, picoHeartbeat = oldRetry, oldBeat })
+	oldRetry, oldBeat := retryDelay, heartbeat
+	retryDelay, heartbeat = retry, beat
+	t.Cleanup(func() { retryDelay, heartbeat = oldRetry, oldBeat })
 }
 
 func TestSendPicoRetriesWhileThePopIsOpen(t *testing.T) {
-	fastPico(t, 600*time.Millisecond, time.Hour)
+	fastLinks(t, 600*time.Millisecond, time.Hour)
 	url, hits := picoStub(t, 503, 503)
 	pop := map[string]any{"type": "pop", "map": "Warsong Gulch", "expires": 60.0}
-	if err := sendPico(&Config{PicoURL: url, PicoToken: "tok"}, "sig", pop, 0); err != nil {
+	if err := picoDisplay(&Config{PicoURL: url, PicoToken: "tok"}).send("sig", pop, 0); err != nil {
 		t.Fatal(err)
 	}
 	got := hits()
@@ -79,10 +79,10 @@ func TestSendPicoRetriesWhileThePopIsOpen(t *testing.T) {
 }
 
 func TestSendPicoGivesUp(t *testing.T) {
-	fastPico(t, 50*time.Millisecond, time.Hour)
+	fastLinks(t, 50*time.Millisecond, time.Hour)
 	url, hits := picoStub(t, 401)
-	err := sendPico(&Config{PicoURL: url}, "", map[string]any{"type": "pop"}, 0)
-	if !errors.Is(err, errPicoRejected) || !strings.Contains(err.Error(), "pico_token") {
+	err := picoDisplay(&Config{PicoURL: url}).send("", map[string]any{"type": "pop"}, 0)
+	if !errors.Is(err, errRejected) || !strings.Contains(err.Error(), "pico_token") {
 		t.Errorf("a wrong token should be explained, got %v", err)
 	}
 	if n := len(hits()); n != 1 {
@@ -93,7 +93,7 @@ func TestSendPicoGivesUp(t *testing.T) {
 	dead := srv.URL
 	srv.Close()
 	start := time.Now()
-	err = sendPico(&Config{PicoURL: dead}, "", map[string]any{"type": "pop", "expires": 1.0}, 0)
+	err = picoDisplay(&Config{PicoURL: dead}).send("", map[string]any{"type": "pop", "expires": 1.0}, 0)
 	if err == nil || time.Since(start) > 1500*time.Millisecond {
 		t.Errorf("want an error once the pop has run out, got %v after %v", err, time.Since(start))
 	}
@@ -135,7 +135,7 @@ func TestSecondPopReachesPicoDuringDiscordOutage(t *testing.T) {
 }
 
 func TestHeartbeat(t *testing.T) {
-	fastPico(t, time.Hour, 20*time.Millisecond)
+	fastLinks(t, time.Hour, 20*time.Millisecond)
 	url, hits := picoStub(t, 200, 503, 200, 503, 503, 503)
 	cfg := &Config{PicoURL: url, PicoToken: "tok", configDir: t.TempDir()}
 	status := func() string {
@@ -145,7 +145,7 @@ func TestHeartbeat(t *testing.T) {
 		return strField(s, "pico_status")
 	}
 	stop, done := make(chan struct{}), make(chan struct{})
-	go func() { watchPico(cfg, stop); close(done) }()
+	go func() { watchDisplay(cfg, picoDisplay(cfg), stop); close(done) }()
 	saw := map[string]bool{}
 	for end := time.Now().Add(2 * time.Second); len(hits()) < 9 && time.Now().Before(end); {
 		saw[status()] = true
@@ -159,7 +159,7 @@ func TestHeartbeat(t *testing.T) {
 	if !saw["not answering"] || status() != "connected" {
 		t.Errorf("saw %v, ended %q", saw, status())
 	}
-	if v, err := pingPico(cfg); err != nil || v != "9.9" {
+	if v, err := picoDisplay(cfg).ping(); err != nil || v != "9.9" {
 		t.Errorf("version = %q, %v", v, err)
 	}
 }
@@ -170,8 +170,67 @@ func TestPicoPingURL(t *testing.T) {
 		"http://10.0.0.5:8080":     "http://10.0.0.5:8080/ping",
 		" http://10.0.0.5:8080/ ":  "http://10.0.0.5:8080/ping",
 	} {
-		if got, err := picoPingURL(&Config{PicoURL: in}); err != nil || got != want {
+		if got, err := picoDisplay(&Config{PicoURL: in}).pingURL(); err != nil || got != want {
 			t.Errorf("%q -> %q, %v", in, got, err)
 		}
+	}
+}
+
+// One display that never answers must not hold up the other one, ntfy,
+// or its own heartbeat.
+func TestDeadDisplayDoesNotDelayTheOther(t *testing.T) {
+	release := make(chan struct{})
+	hang := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-release }))
+	defer hang.Close()
+	tablet, hits := picoStub(t)
+	discord, _ := discordStub(t, 204)
+	dir := t.TempDir()
+	cfg := &Config{WebhookURL: discord, PicoURL: hang.URL + "/pop", PicoToken: "p",
+		TabletURL: tablet, TabletToken: "t", configDir: t.TempDir()}
+	var wg sync.WaitGroup
+	writeSignal(t, dir, "a.tga", 0)
+	start := time.Now()
+	startScan(cfg, dir, map[string]bool{}, false, time.Second, &wg)
+	for len(hits()) < 1 && time.Since(start) < 3*time.Second {
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := hits()
+	if len(got) != 1 {
+		t.Fatalf("want the pop on the tablet while the Pico hangs, got %d", len(got))
+	}
+	if got[0].token != "t" || got[0].path != "/pop" || got[0].body["id"] == nil {
+		t.Errorf("tablet got %+v", got[0])
+	}
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() { watchDisplay(cfg, tabletDisplay(cfg), stop); close(done) }()
+	for len(hits()) < 2 && time.Since(start) < 3*time.Second {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := hits(); len(got) != 2 || got[1].path != "/ping" {
+		t.Errorf("no tablet heartbeat while the Pico hangs: %+v", got)
+	}
+	close(stop)
+	<-done
+	close(release)
+	wg.Wait()
+}
+
+func TestOldConfigHasOnlyThePico(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	old := `{"webhook_url": "x", "pico_url": "http://10.0.0.5:8080/pop", "pico_token": "tok"}`
+	if err := os.WriteFile(path, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ds := displays(cfg); len(ds) != 1 || ds[0].name != "pico" || ds[0].token != "tok" || ntfyEnabled(cfg) {
+		t.Errorf("displays = %+v, ntfy %v", ds, ntfyEnabled(cfg))
+	}
+	err = tabletDisplay(&Config{TabletURL: func() string { u, _ := picoStub(t, 401); return u }()}).
+		send("", map[string]any{"type": "pop"}, 0)
+	if err == nil || !strings.Contains(err.Error(), "tablet_token") || strings.Contains(err.Error(), "secrets.json") {
+		t.Errorf("the tablet's token error should name its own setting: %v", err)
 	}
 }
