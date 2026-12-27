@@ -1,7 +1,8 @@
 """
 ESP8285 WiFi module communication driver for Pico W knockoffs.
 Uses UART AT commands to control the ESP8285 chipset.
-Based on https://github.com/mocacinno/rp2040_with_esp8285
+The AT start-up sequence was learned from the examples in
+https://github.com/mocacinno/rp2040_with_esp8285
 """
 from machine import UART
 import utime
@@ -91,10 +92,6 @@ class ESP8285:
         """Set the ESP8285 to station mode (AT+CWMODE=1)."""
         return self._send_cmd("AT+CWMODE=1", "OK")
 
-    def set_ap_mode(self):
-        """Set the ESP8285 to access-point mode (AT+CWMODE=2)."""
-        return self._send_cmd("AT+CWMODE=2", "OK")
-
     # ------------------------------------------------------------------ #
     #  WiFi operations
     # ------------------------------------------------------------------ #
@@ -105,13 +102,6 @@ class ESP8285:
         # OK comes after "WIFI GOT IP", so DHCP is done too.
         self._connected = self._send_cmd(cmd, "OK", timeout)
         return self._connected
-
-    def disconnect(self):
-        """Disconnect from the current WiFi network."""
-        self._flush_uart()
-        ok = self._send_cmd("AT+CWQAP", "OK", 5000)
-        self._connected = False
-        return ok
 
     def isconnected(self):
         """Check current connection status via AT+CIPSTATUS."""
@@ -132,77 +122,12 @@ class ESP8285:
         end = data.find(b'"', start)
         return data[start:end].decode() if end > start else None
 
-    def scan(self):
-        """Scan for nearby WiFi networks. Returns list of SSID strings."""
-        ssids = []
-        self._uart.write("AT+CWLAP\r\n")
-        data = b""
-        deadline = utime.ticks_add(utime.ticks_ms(), 10000)
-        while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-            n = self._uart.any()
-            if n:
-                chunk = self._uart.read(n)
-                data += chunk
-                txt = data.decode()
-                if "OK" in txt or "no change" in txt:
-                    break
-        txt = data.decode() if data else ""
-        for line in txt.split("\n"):
-            if "+CWLAP:" in line:
-                try:
-                    start = line.index('"', 8) + 1
-                    end = line.index('"', start)
-                    ssid = line[start:end]
-                    if ssid:
-                        ssids.append(ssid)
-                except Exception:
-                    pass
-        return ssids
-
-    def status(self):
-        """Return numeric status (3 = connected, 0+ = disconnected)."""
-        if not self.isconnected():
-            return 0
-        return 3
-
     # ------------------------------------------------------------------ #
-    #  AP mode helpers
+    #  TCP server
     # ------------------------------------------------------------------ #
-
-    def setup_ap(self, essid, password):
-        """Configure the ESP8285 as an access point. Returns True on success."""
-        self._flush_uart()
-        if not self.set_ap_mode():
-            return False
-        cmd = f'AT+CWSAP="{essid}","{password}",5,4'
-        return self._send_cmd(cmd, "OK", 5000)
-
-    def get_ap_ip(self):
-        """Return the AP interface IP address."""
-        self._uart.write("AT+CIPAP\r\n")
-        data = b""
-        deadline = utime.ticks_add(utime.ticks_ms(), 3000)
-        while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-            n = self._uart.any()
-            if n:
-                chunk = self._uart.read(n)
-                data += chunk
-                txt = data.decode()
-                if "OK" in txt:
-                    break
-        txt = data.decode() if data else ""
-        for line in txt.split("\n"):
-            if "+CIPAP:" in line:
-                try:
-                    parts = line.strip().split(",")
-                    return parts[-1].strip('"')
-                except Exception:
-                    pass
-        # Default AP IP is usually 192.168.4.1
-        return "192.168.4.1"
 
     def start_tcp_server(self, port=80):
-        """Start a TCP server on the given port (for AP-mode web serving)."""
+        """Start a TCP server on the given port."""
         self._flush_uart()
         # Enable multiple connections
         self._send_cmd("AT+CIPMUX=1", "OK")
@@ -308,166 +233,3 @@ class ESP8285:
     def close_link(self, link_id):
         """Close a specific TCP connection."""
         return self._send_cmd(f"AT+CIPCLOSE={link_id}", "OK")
-
-    # ------------------------------------------------------------------ #
-    #  HTTP client (station mode)
-    # ------------------------------------------------------------------ #
-
-    def _ensure_normal_mode(self):
-        """Make sure we're in non-transparent (normal) CIP mode."""
-        self._send_cmd("AT+CIPMODE=0", "OK")
-
-    def http_request(self, method, host, port, path, headers=None, body=None, use_ssl=False):
-        """Perform a single HTTP/HTTPS request via the ESP8285.
-        
-        Returns tuple of (response_body_string, success_bool).
-        """
-        self._ensure_normal_mode()
-        # Close any existing connection
-        self._send_cmd("AT+CIPCLOSE", "OK")
-        time.sleep(0.3)
-
-        # Protocol type: "TCP,SSL" for HTTPS, "TCP" for plain HTTP
-        proto = "TCP,SSL" if use_ssl else "TCP"
-        # Establish connection
-        if not self._send_cmd(
-            f'AT+CIPSTART="{proto}","{host}",{port}', "LINK OK", 15000
-        ):
-            # Diagnostics: dump what the chip actually said
-            self._flush_uart()
-            self._uart.write(f'AT+CIPSTART="{proto}","{host}",{port}\r\n')
-            deadline = utime.ticks_add(utime.ticks_ms(), 10000)
-            raw = b""
-            while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-                n = self._uart.any()
-                if n:
-                    chunk = self._uart.read(n)
-                    raw += chunk
-                    if "OK" in raw.decode() or "ERROR" in raw.decode():
-                        break
-            print(f"[DEBUG] AT+CIPSTART response: {raw.decode(errors='replace')}")
-            print(f"Failed to start {proto} connection to {host}:{port}")
-            return ("", False)
-
-        # Build HTTP request
-        header_lines = []
-        if headers:
-            for k, v in headers.items():
-                header_lines.append(f"{k}: {v}")
-
-        content_len = 0
-        if body:
-            content_len = len(body)
-
-        http_req = f"{method} {path} HTTP/1.1\r\n"
-        http_req += f"Host: {host}\r\n"
-        http_req += "Connection: close\r\n"
-        for h in header_lines:
-            http_req += f"{h}\r\n"
-        if body:
-            http_req += f"Content-Length: {content_len}\r\n"
-        http_req += "\r\n"
-        if body:
-            http_req += body
-
-        # Send the HTTP request
-        if not self._send_cmd(f"AT+CIPSEND={len(http_req)}", ">"):
-            print("Failed to initiate data send")
-            return ("", False)
-
-        self._uart.write(http_req)
-
-        # Wait for and read the response
-        time.sleep(0.5)
-        resp_data = b""
-        deadline = utime.ticks_add(utime.ticks_ms(), 15000)
-        while utime.ticks_diff(deadline, utime.ticks_ms()) > 0:
-            n = self._uart.any()
-            if n:
-                chunk = self._uart.read(n)
-                resp_data += chunk
-                txt = resp_data.decode()
-                if "CLOSED" in txt:
-                    break
-
-        return self._extract_body(resp_data)
-
-    def http_get(self, host, port, path, headers=None, use_ssl=False):
-        """Convenience wrapper for an HTTP GET request."""
-        return self.http_request("GET", host, port, path, headers, None, use_ssl)
-
-    def http_post(self, host, port, path, body, headers=None, use_ssl=False):
-        """Convenience wrapper for an HTTP POST request."""
-        if isinstance(body, dict):
-            import ujson as json
-            body = json.dumps(body)
-        return self.http_request("POST", host, port, path, headers, body, use_ssl)
-
-    @staticmethod
-    def _extract_body(resp_data):
-        """Extract the HTTP response body from raw ESP8285 UART data."""
-        try:
-            txt = resp_data.decode()
-        except Exception:
-            return ("", False)
-        # Split on blank line between headers and body
-        parts = txt.split("\r\n\r\n", 1)
-        if len(parts) < 2:
-            parts = txt.split("\n\n", 1)
-        if len(parts) >= 2:
-            body = parts[1]
-            for sentinel in ["\r\nCLOSED\r\n", "\nCLOSED\n", "\r\nCLOSED"]:
-                idx = body.rfind(sentinel)
-                if idx > 0:
-                    body = body[:idx]
-            return (body.strip(), True)
-        # Fallback: everything after the status line
-        lines = txt.split("\n")
-        for i, line in enumerate(lines):
-            if line.startswith("HTTP/"):
-                return ("\n".join(lines[i + 1:]), True)
-        return (txt, False)
-
-    def reset(self):
-        """Reset the ESP8285 module."""
-        ok = self._send_cmd("AT+RST", "ready")
-        time.sleep(2)
-        return ok
-
-
-def parse_url(url_string):
-    """Parse a URL into (scheme, host, port, path)."""
-    url = url_string.rstrip("/")
-    scheme = "http"
-    if "://" in url:
-        scheme, rest = url.split("://", 1)
-    else:
-        rest = url
-
-    if ":" in rest:
-        host, port_str = rest.split(":", 1)
-    else:
-        host = rest
-        port_str = None
-
-    if "/" in host:
-        host, path = host.split("/", 1)
-        path = "/" + path
-    else:
-        path = "/"
-
-    if port_str:
-        try:
-            port = int(port_str)
-        except ValueError:
-            port = 443 if scheme == "https" else 80
-    else:
-        port = 443 if scheme == "https" else 80
-
-    return (scheme, host, port, path)
-
-
-def make_host_path(url_string):
-    """Given a full URL, return (host, port, full_path)."""
-    scheme, host, port, path = parse_url(url_string)
-    return (host, port, path)

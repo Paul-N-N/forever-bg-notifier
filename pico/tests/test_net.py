@@ -379,7 +379,7 @@ def test_countdown_survives_the_clock_wrap():
 def test_expired_pop_is_not_given_a_new_countdown():
     st = PopState()
     st.apply({"type": "pop", "map": "Alterac", "expires": 0}, 100)
-    assert st.screen(100)["big"] == "Expired!", st.screen(100)
+    assert st.screen(100)["big"] == "Time up!", st.screen(100)
 
 
 def test_firmware_survives_a_network_error():

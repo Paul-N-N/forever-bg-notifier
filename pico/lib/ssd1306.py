@@ -1,4 +1,5 @@
 # MicroPython SSD1306 OLED driver, I2C and SPI interfaces
+# Adapted from micropython-lib (MIT, see LICENSE-ssd1306.txt).
  
 from micropython import const
 import framebuf

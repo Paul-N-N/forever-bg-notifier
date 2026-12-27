@@ -46,7 +46,7 @@ jobs:
 
           $pico = "dist\stage-pico\pico"
           New-Item -ItemType Directory -Force "$pico\lib" | Out-Null
-          Copy-Item pico\main.py, pico\README.md, pico\wiring.md, pico\secrets.example.json $pico
+          Copy-Item pico\main.py, pico\README.md, pico\wiring.md, pico\secrets.example.json, pico\LICENSE-ssd1306.txt $pico
           Copy-Item pico\lib\*.py "$pico\lib"
           Compress-Archive -Path $pico -DestinationPath "dist\pico-display-v$ver.zip"
 

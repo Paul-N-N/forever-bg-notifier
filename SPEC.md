@@ -105,14 +105,15 @@ unusable or over 10 minutes the Pico assumes 90 s.
 
 **Several pops.** Open pops are kept side by side (an `id` seen before
 replaces its earlier copy). The one that runs out first is shown, titled
-`2 QUEUES POPPED!`. The last one stays up as `Expired!` for 10 s. A test
+`2 QUEUES POPPED!`. The last one stays up as `Time up!` for 10 s. The Pico is not told whether the
+player entered, so the wording must not say the pop was missed. A test
 shows TEST PING for 10 s but never covers an open pop.
 
 Screen layout (128x64, made for two-colour panels whose top 16 pixel rows
 are yellow and the rest blue): one title line inside the top 16 rows,
 everything else from row 16 down, so no text crosses the colour split.
 - Pop: `QUEUE POPPED!` in a bar that flashes every second, the map name,
-  a large countdown (`Expired!` at zero), and a bottom line alternating
+  a large countdown (`Time up!` at zero), and a bottom line alternating
   between waited time and character. Names up to 18 characters fit one
   line; longer ones take two and replace the bottom line. Full brightness.
   Accented letters are drawn without the accent, others as `?`.

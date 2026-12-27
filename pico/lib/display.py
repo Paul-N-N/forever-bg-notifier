@@ -124,7 +124,7 @@ class Display:
         if big:
             for i, line in enumerate(lines[:2]):
                 self._text(line, None, 17 + i * 9)
-            # 3x digits; the word "Expired!" only fits at 2x.
+            # 3x digits; the word "Time up!" only fits at 2x.
             scale = 3 if len(big) * FONT * 3 <= DISPLAY_WIDTH else 2
             top = 37 if len(lines) > 1 else 29
             self._big(big, top + (3 - scale) * 4, scale)

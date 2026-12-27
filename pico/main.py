@@ -24,7 +24,7 @@ from lib.http_server import handle_request
 from lib.net_link import make_net
 from lib.state import PopState
 
-VERSION = "1.1.0-test2"
+VERSION = "1.1.0"
 PORT = 8080
 WIFI_CHECK_S = 10       # seconds between serve-loop health checks
 IDLE_CHECK_S = 60       # only probe the link after this long without a request

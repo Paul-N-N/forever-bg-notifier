@@ -173,6 +173,6 @@ class PopState:
                           else "QUEUE POPPED!"),
                 "bar": int(now) % 2 == 0,
                 "lines": body,
-                "big": fmt_duration(remaining) if remaining else "Expired!",
+                "big": fmt_duration(remaining) if remaining else "Time up!",
                 "foot": foot if len(body) == 1 else "",
                 "level": "bright"}

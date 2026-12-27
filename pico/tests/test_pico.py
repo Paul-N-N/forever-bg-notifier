@@ -48,7 +48,7 @@ def test_state_pop_lifecycle():
     assert {x["foot"] for x in seen} == {"Waited 12:34", "Flano Wren"}, seen
     assert seen[0]["bar"] != seen[1]["bar"], "the bar should flash"
     assert st.screen(1083.0)["big"] == "0:01"
-    assert st.screen(1084.0)["big"] == "Expired!"
+    assert st.screen(1084.0)["big"] == "Time up!"
     # clear_at = deadline (1084) + 10s hold
     assert st.screen(1093.9)["title"] == "QUEUE POPPED!"
     assert st.screen(1094.0)["title"] == "BG Notifier"
