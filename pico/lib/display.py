@@ -17,7 +17,7 @@ DISPLAY_SCL_PIN = 15
 DISPLAY_WIDTH = 128
 DISPLAY_HEIGHT = 64
 DISPLAY_ADDRS = (0x3C, 0x3D)
-LEVELS = {"dim": 0x10, "normal": 0x7F, "bright": 0xFF}
+LEVELS = {"off": None, "dim": 0x10, "normal": 0x7F, "bright": 0xFF}
 RETRY_MS = 5000         # between looks for a missing panel
 FONT = 8
 BAND_H = 16             # yellow rows
@@ -36,8 +36,6 @@ class Display:
         self.buf = None
         self.ok = False
         self.last = None
-        self.level = None
-        self.broken = False
         self.probed = None    # ticks_ms of the last look for a panel
         self.reported = None  # last scan result logged
         self._probe()
@@ -78,8 +76,9 @@ class Display:
 
         screen is a dict: title, lines, and optionally bar (title in
         an inverted bar), big (large text), foot, shift (0-3, moves the
-        text against burn-in) and level (a LEVELS key). A plain list
-        means [title, line, line...].
+        text against burn-in) and level (a LEVELS key; "off" turns the
+        panel off and needs nothing else). A plain list means
+        [title, line, line...].
         """
         if not isinstance(screen, dict):
             screen = {"title": screen[0] if screen else "",
@@ -93,21 +92,19 @@ class Display:
         if screen == self.last:
             return
         try:
-            if self.broken:  # the panel may have lost its settings
-                self.buf.init_display()
-                self.level = None
-                self.broken = False
             level = LEVELS[screen.get("level") or "normal"]
-            if level != self.level:
-                self.buf.contrast(level)
-                self.level = level
-            self._draw(screen)
-            self.buf.show()
+            if level is None:
+                self.buf.poweroff()
+            else:
+                self._draw(screen)
+                # Settings go out with every redraw: a panel that lost
+                # power for a moment comes back blank without any error.
+                self.buf.configure(level)
+                self.buf.show()
             self.last = screen
         except Exception:
             # Try again on the next call: one I2C glitch must not
             # leave an old pop on screen until the next reboot.
-            self.broken = True
             self.last = None
 
     def _draw(self, screen):

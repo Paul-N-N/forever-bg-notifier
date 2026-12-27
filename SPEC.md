@@ -26,7 +26,7 @@ player's own screenshots are never touched or uploaded.
 - Companion (Go) watches the Screenshots folder, decodes the
   strip, posts a Discord webhook message @mentioning the configured user
   (map, character, waited, time-to-accept), and deletes the signal file
-- Optional Pico display: the companion also pushes each pop, as plain
+- Optional Pico display: the companion also pushes each pop and a heartbeat, as plain
   HTTP on the LAN, to a Pico W running a tiny MicroPython HTTP server
   that shows it on an SSD1306 OLED (see "Pico display link" below)
 - A signal is worth posting for 2 minutes after its screenshot was taken
@@ -79,18 +79,34 @@ Mirrored in `ForeverBGNotifier/Core.lua` (`Encode`) and
   untouched and logged as a warning — never posted, never deleted.
 
 ## Pico display link (LAN push)
-The Pico firmware (`pico/`) joins WiFi and listens on TCP 8080. For
-every decoded signal the companion POSTs the payload subset
-`{type, map, char, waited, expires, queueType}` as JSON to the
-configured `pico_url` (e.g. `http://192.168.1.50:8080/pop`) with an
-`X-FBN-Token` header when `pico_token` is set. Responses: `200`
-(display updated), `401` (bad/missing token), `400` (bad JSON),
-`404` (wrong path/method). The Pico shows map, waited time, and a
-locally ticking accept countdown from `expires`, then returns to idle
-after expiry + 10 s; `test` payloads show a TEST PING screen for 10 s.
-`expires` is the time left when the companion sends it: `0` means already
-expired, and it is left out when the game reported no usable value (the
-Pico then assumes 90 s).
+The Pico firmware (`pico/`) joins WiFi and listens on TCP 8080. Both
+requests are JSON POSTs with an `X-FBN-Token` header (`pico_token`):
+- `/pop` (the configured `pico_url`, e.g. `http://192.168.1.50:8080/pop`):
+  one decoded signal, `{id, type, map, char, waited, expires, queueType}`.
+  `id` is the same for every attempt to deliver one signal.
+- `/ping` (same address): the companion's heartbeat, sent at startup and
+  every 30 s while watching (not in a dry run). The reply carries the
+  firmware `version`.
+
+Responses: `200`, `401` (bad/missing token, or no token set on the Pico),
+`400` (bad JSON), `404` (wrong path/method; for `/ping`, old firmware).
+
+**Delivery.** Discord and the Pico are independent: neither delays the
+other, a later pop, or the file scan. A pop that did not get through
+(network error or 5xx) is tried again every few seconds until its accept
+window closes (test signals: 15 s; `--once`: 10 s). Each attempt sends the
+time left at that moment. Discord retries do not repeat the push. Two
+missed heartbeats in a row log one timestamped warning, and recovery logs
+one line. `--test-pico` sends one test push without Discord; `--status`
+says whether the Pico answers.
+
+**Time left.** `expires` 0 means already expired. When it is missing,
+unusable or over 10 minutes the Pico assumes 90 s.
+
+**Several pops.** Open pops are kept side by side (an `id` seen before
+replaces its earlier copy). The one that runs out first is shown, titled
+`2 QUEUES POPPED!`. The last one stays up as `Expired!` for 10 s. A test
+shows TEST PING for 10 s but never covers an open pop.
 
 Screen layout (128x64, made for two-colour panels whose top 16 pixel rows
 are yellow and the rest blue): one title line inside the top 16 rows,
@@ -99,22 +115,28 @@ everything else from row 16 down, so no text crosses the colour split.
   a large countdown (`Expired!` at zero), and a bottom line alternating
   between waited time and character. Names up to 18 characters fit one
   line; longer ones take two and replace the bottom line. Full brightness.
-- Idle: `BG Notifier`, `Ready for pops` (`Not ready` while WiFi is
-  down), WiFi state and IP. The Pico is not told whether the player is
-  queued, so the screen must not suggest it. Dimmed and moved a few
-  pixels every minute to limit OLED burn-in.
-- A panel missing at boot is looked for again every 5 s and logged on the
-  serial console; it never stops the firmware from serving requests.
+  Accented letters are drawn without the accent, others as `?`.
+- Idle: `BG Notifier`, then `Ready for pops` only when WiFi is up and the
+  companion was heard from in the last 75 s, otherwise `PC not connected`
+  or `Not ready` (WiFi down); then WiFi state and IP. The Pico is not told
+  whether the player is queued, so the screen must not suggest it. Dimmed
+  and moved a few pixels every minute to limit OLED burn-in.
+- Sleep: the panel turns off after 10 minutes without the companion, and
+  back on at its next request.
+
+**Recovery.** The Pico must not need a power cycle:
+- No request for 90 s: it restarts its HTTP server (the WiFi chip can
+  restart and rejoin by itself, which silently drops the server).
+- WiFi lost or not joined: it looks for the WiFi chip again before each
+  round. An open pop stays on screen and keeps counting meanwhile.
+- The panel's settings are sent again with every redraw, and a missing
+  panel is looked for every 5 s and logged on the serial console.
 
 The link is **plain HTTP on the trusted LAN only** — the ESP8285-clone
 WiFi stack cannot do TLS reliably, and doesn't need to: the companion
-owns all internet traffic. The push is independent of Discord: it is sent
-at the same time, once per signal (Discord retries do not repeat it), and a
-Pico failure logs a timestamped warning and never blocks the Discord post
-or signal deletion. After replying, the Pico lets the client close the
-connection and closes it itself only if that takes longer than 300 ms (the
-WiFi chip reuses connection numbers at once). `--test-pico` sends one test
-push without Discord.
+owns all internet traffic. After replying, the Pico lets the client close
+the connection and closes it itself only if that takes longer than 300 ms
+(the WiFi chip reuses connection numbers at once).
 
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows

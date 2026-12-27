@@ -20,11 +20,17 @@ map, waited time, character, and a large ticking accept countdown; a `test`
 signal shows a TEST PING screen for 10 s. Wrong/missing token → `401`,
 nothing displayed.
 
+The companion also checks in every 30 s (`POST /ping`). The idle screen
+says `Ready for pops` while it does, and `PC not connected` when it hasn't
+for 75 s. After 10 minutes without the companion the screen turns off; it
+comes back when the companion does.
+
 ## Setup
 
 1. Wire the OLED per `wiring.md` (SDA GP14, SCL GP15).
 2. Copy `secrets.example.json` to `secrets.json`, set your WiFi
-   SSID/password(s) and a shared `token`, and copy these files to the
+   SSID/password(s) and a shared `token` (required: without one the
+   Pico refuses every request), and copy these files to the
    Pico (e.g. with `mpremote`):
 
    ```bash
@@ -51,7 +57,10 @@ nothing displayed.
   trigger the display; the token keeps casual scans out. Don't port-
   forward 8080.
 - If the Pico is off/unreachable, the companion logs a timestamped
-  `[warn]` and the Discord ping still posts normally.
+  `[warn]`, keeps trying to deliver a pop until its accept window closes,
+  and the Discord ping still posts normally.
+- The firmware version is on the start screen, in the companion's
+  `pico: connected` line and in `--status`.
 - Firmware is plain MicroPython (`socket` HTTP server — no
   `urequests`, no TLS), matching what the clone build handles well.
 - Host-side tests (no hardware): `python3 pico/tests/test_pico.py` and

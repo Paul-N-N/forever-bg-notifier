@@ -10,8 +10,11 @@ except ImportError:
     import json
 
 
-def _response(code, reason, ok):
-    body = json.dumps({"ok": ok}).encode()
+def _response(code, reason, ok, version=""):
+    reply = {"ok": ok}
+    if version:
+        reply["version"] = version
+    body = json.dumps(reply).encode()
     head = ("HTTP/1.0 %d %s\r\n"
             "Content-Type: application/json\r\n"
             "Content-Length: %d\r\n"
@@ -54,16 +57,23 @@ def parse_request(raw):
     return method, path, headers, body
 
 
-def handle_request(raw, state, token, now):
-    """Handle one raw request; returns the HTTP response bytes."""
+def handle_request(raw, state, token, now, version=""):
+    """Handle one raw request; returns the HTTP response bytes.
+
+    /pop shows a signal, /ping is the companion's heartbeat. Without a
+    token on the Pico every request is refused.
+    """
     try:
         method, path, headers, body = parse_request(raw)
     except Exception:
         return _response(400, "Bad Request", False)
-    if method != "POST" or path != "/pop":
+    if method != "POST" or path not in ("/pop", "/ping"):
         return _response(404, "Not Found", False)
-    if token and headers.get("x-fbn-token") != token:
+    if not token or headers.get("x-fbn-token") != token:
         return _response(401, "Unauthorized", False)
+    if path == "/ping":
+        state.heard(now)
+        return _response(200, "OK", True, version)
     try:
         payload = json.loads(body)
     except Exception:
@@ -71,4 +81,4 @@ def handle_request(raw, state, token, now):
     if not isinstance(payload, dict):
         return _response(400, "Bad Request", False)
     state.apply(payload, now)
-    return _response(200, "OK", True)
+    return _response(200, "OK", True, version)

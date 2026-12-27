@@ -388,7 +388,7 @@ def test_firmware_survives_a_network_error():
     class Broken(FakeNet):
         calls = 0
 
-        def connect(self, ssid, password):
+        def connect(self, ssid, password, on_wait=None):
             return True
 
         def poll_request(self):
@@ -410,15 +410,10 @@ def test_firmware_survives_a_network_error():
 
 def test_display_recovers_from_a_glitch():
     from lib import display as mod
-    calls = []
 
     class Panel:
-        broken = False
-
-        def _bus(self, name):
-            if self.broken:
-                raise OSError("i2c")
-            calls.append(name)
+        broken = True
+        shows = 0
 
         def fill(self, v):
             pass
@@ -426,25 +421,87 @@ def test_display_recovers_from_a_glitch():
         def text(self, s, x, y, c):
             pass
 
-        def contrast(self, v):
-            self._bus("contrast")
-
-        def init_display(self):
-            self._bus("init")
+        def configure(self, contrast):
+            if self.broken:
+                raise OSError("i2c")
 
         def show(self):
-            self._bus("show")
+            self.shows += 1
 
     d = mod.Display.__new__(mod.Display)
     d.buf, d.ok, d.last = Panel(), True, None
-    d.broken = False
-    d.level = None
-    d.buf.broken = True
     d.show(["a"])  # must not raise
-    if d.buf is not None:
-        d.buf.broken = False
+    d.buf.broken = False
     d.show(["a"])
-    assert calls[-3:] == ["init", "contrast", "show"], calls
+    assert d.buf.shows == 1
+
+
+def ping():
+    return request("{}").replace(b"/pop", b"/ping")
+
+
+def test_quiet_server_is_restarted():
+    main = load_main()
+    starts = []
+
+    class Net(FakeNet):
+        def start_server(self, port):
+            starts.append(Clock.ms)
+            return True
+
+    def run(script):
+        del starts[:]
+        t0 = Clock.ms
+        net = Net([(t0 + at, r) for at, r in script], t0 + 200000)
+        net.display = FakeDisplay()
+        try:
+            main.serve(net, net.display, PopState(), "tok", None)
+        except Stop:
+            pass
+        return len(starts)
+
+    assert run([]) == 3, starts          # at 0, ~90 and ~180 s
+    beats = [(s * 1000, ping()) for s in range(0, 200, 30)]
+    assert run(beats) == 1, starts       # heartbeats: left alone
+
+
+def test_wifi_chip_is_looked_for_again():
+    """A chip that misses the first probe must not need a power cycle."""
+    main = load_main()
+    made = []
+
+    class WrongBackend(FakeNet):
+        def connect(self, *a):
+            raise OSError("EPERM")
+
+    class Good(FakeNet):
+        def connect(self, *a):
+            raise Stop
+
+    def make():
+        made.append(1)
+        if len(made) == 1:
+            raise RuntimeError("no chip at all")
+        return WrongBackend([], 0) if len(made) == 2 else Good([], 0)
+
+    main.make_net, main.Display = make, FakeDisplay
+    main.load_secrets = lambda: {"ssids": {"home": "pw"}, "token": "tok"}
+    try:
+        main.main()
+    except Stop:
+        pass
+    assert len(made) == 3, made
+
+
+def test_countdown_keeps_running_while_rejoining():
+    main = load_main()
+    net, uart = make_net()
+    uart.replies["AT+CWJAP"] = b""  # the join never answers
+    display, st = FakeDisplay(), PopState()
+    st.apply({"type": "pop", "map": "Alterac", "expires": 90}, main._now())
+    assert not main.connect_wifi(net, main.Status(display, st), {"ssids": {"h": "p"}})
+    bigs = {s.get("big") for _, s in display.shown}
+    assert len(bigs) >= 20 and None not in bigs, bigs
 
 
 if __name__ == "__main__":

@@ -24,10 +24,13 @@ from lib.http_server import handle_request
 from lib.net_link import make_net
 from lib.state import PopState
 
+VERSION = "1.1.0-test2"
 PORT = 8080
 WIFI_CHECK_S = 10       # seconds between serve-loop health checks
 IDLE_CHECK_S = 60       # only probe the link after this long without a request
 FAILURES_TO_RECONNECT = 2
+QUIET_RESTART_S = 90    # restart the server after this long without a request
+EXAMPLE_TOKEN = "change-me-to-a-shared-secret"
 
 
 class Clock:
@@ -75,32 +78,57 @@ def load_secrets():
     return {}
 
 
-def connect_wifi(net, display, secrets):
+class Status:
+    """Progress messages that never hide a pop or wake a sleeping panel."""
+
+    def __init__(self, display, state):
+        self.display = display
+        self.state = state
+        self.lines = None
+
+    def show(self, *lines):
+        self.lines = ["BG Notifier"] + [str(l)[:16] for l in lines]
+        self.refresh()
+
+    def refresh(self):
+        now = _now()
+        screen = self.state.screen(now)
+        if self.state.busy(now) or screen["level"] == "off":
+            self.display.show(screen)
+        else:
+            self.display.show(self.lines)
+
+    def pause(self, seconds):
+        """Sleep, keeping a countdown moving."""
+        for _ in range(seconds * 5):
+            self.refresh()
+            time.sleep(0.2)
+
+
+def connect_wifi(net, status, secrets):
     """Try each configured SSID once. Returns True when joined."""
-    ssids = secrets.get("ssids") or {}
-    if not ssids:
-        display.show(["BG Notifier", "No WiFi configured",
-                      "see secrets.json"])
-        time.sleep(5)
+    ssids = secrets.get("ssids")
+    if not ssids or not isinstance(ssids, dict):
+        status.show("No WiFi set", "see secrets.json")
+        status.pause(5)
         return False
     for ssid, password in ssids.items():
         print("WiFi: joining", ssid)
-        display.show(["BG Notifier", "WiFi: joining",
-                      str(ssid)[:16]])
+        status.show("WiFi: joining", ssid)
         try:
-            ok = net.connect(ssid, password)
+            ok = net.connect(ssid, password, status.refresh)
         except Exception as e:
             print("WiFi: connect error", e)
             ok = False
         if ok:
             ip = net.ip()
             print("WiFi: connected", ip)
-            display.show(["BG Notifier", "WiFi OK", ip[:16]])
-            time.sleep(1)
+            status.show("WiFi OK", ip)
+            status.pause(1)
             return True
-    display.show(["BG Notifier", "WiFi failed", "retrying..."])
+    status.show("WiFi failed", "retrying...")
     print("WiFi: all SSIDs failed; retrying")
-    time.sleep(5)
+    status.pause(5)
     return False
 
 
@@ -112,17 +140,18 @@ def serve(net, display, state, token, led):
         return
     print("HTTP server listening on port", PORT)
     last_sec = -1
-    last_check = _now()
-    last_activity = _now()
+    last_check = last_activity = last_start = _now()
     failures = 0
     try:
         while True:
             handle, raw = net.poll_request()
             if raw:
-                resp = handle_request(raw, state, token, _now())
+                resp = handle_request(raw, state, token, _now(), VERSION)
                 # Draw first: replying can take a while on the ESP.
                 display.show(state.screen(_now(), net.ip(), net.isconnected()))
-                print("request:", resp.split(b"\r\n", 1)[0].decode())
+                line = resp.split(b"\r\n", 1)[0].decode()
+                if b" /ping " not in raw[:16] or " 200 " not in line:
+                    print("request:", line)
                 net.respond(handle, resp)
                 last_activity = _now()
                 failures = 0
@@ -140,6 +169,14 @@ def serve(net, display, state, token, led):
                         return
                 else:
                     failures = 0
+                # The WiFi chip can restart and rejoin by itself, which
+                # drops the server while WiFi still looks fine.
+                if now - max(last_activity, last_start) >= QUIET_RESTART_S:
+                    last_start = now
+                    net.close_server()
+                    if not net.start_server(PORT):
+                        print("HTTP server did not restart; reconnecting")
+                        return
             if now != last_sec:
                 last_sec = now
                 if led is not None:
@@ -153,26 +190,40 @@ def serve(net, display, state, token, led):
 
 
 def main():
-    print("Forever BG Notifier pico firmware starting")
+    print("Forever BG Notifier pico firmware", VERSION)
     display = Display()
     led = _led()
     secrets = load_secrets()
     token = str(secrets.get("token") or "")
+    if token == EXAMPLE_TOKEN:
+        token = ""
     state = PopState()
-    display.show(["BG Notifier", "starting..."])
-    net = make_net()
-    print("net backend:", type(net).__name__)
+    status = Status(display, state)
+    status.show("v" + VERSION, "starting...")
+    if not token:
+        print("No token in secrets.json: all requests will be refused")
+        status.show("No token set", "see secrets.json")
+        status.pause(5)
+    net = None
     while True:
-        if connect_wifi(net, display, secrets):
-            if led is not None:
-                try:
-                    led.on()
-                except Exception:
-                    pass
-            try:
+        try:
+            if net is None:
+                net = make_net()
+                print("net backend:", type(net).__name__)
+            if connect_wifi(net, status, secrets):
+                if led is not None:
+                    try:
+                        led.on()
+                    except Exception:
+                        pass
                 serve(net, display, state, token, led)
-            except Exception as e:
-                print("serve error; restarting the server:", e)
+            else:
+                # Look for the WiFi chip again: if it was not answering
+                # at power-on, make_net() picked the wrong backend.
+                net = None
+        except Exception as e:
+            print("error; starting over:", e)
+            net = None
         time.sleep(1)
 
 

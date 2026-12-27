@@ -33,6 +33,7 @@ def test_fmt_and_wrap():
 
 def test_state_pop_lifecycle():
     st = PopState()
+    st.heard(100.0)
     idle = st.screen(100.0, "192.168.1.50", True)
     assert idle["title"] == "BG Notifier", idle
     assert idle["lines"] == ["Ready for pops", "WiFi OK", "192.168.1.50"], idle
@@ -84,21 +85,78 @@ def test_http_handler():
     st = PopState()
     resp = handle_request(_raw(body=body), st, "s3cr3t", now=10.0)
     assert resp.startswith(b"HTTP/1.0 200"), resp
-    assert st.mode == "pop" and st.map == "Arathi Basin"
+    assert st.screen(10.0)["lines"] == ["Arathi Basin"]
 
     st2 = PopState()
     resp = handle_request(_raw(token="wrong", body=body), st2, "s3cr3t", now=10.0)
     assert resp.startswith(b"HTTP/1.0 401"), resp
-    assert st2.mode == "idle"  # rejected: state untouched
+    assert not st2.busy(10.0) and st2.contact is None  # state untouched
 
     resp = handle_request(_raw(method="GET", body=b""), PopState(), "", now=0.0)
     assert resp.startswith(b"HTTP/1.0 404"), resp
-    resp = handle_request(_raw(body=b"not json"), PopState(), "", now=0.0)
+    resp = handle_request(_raw(body=b"not json"), PopState(), "s3cr3t", now=0.0)
     assert resp.startswith(b"HTTP/1.0 400"), resp
     resp = handle_request(_raw(path="/other", body=body), PopState(), "", now=0.0)
     assert resp.startswith(b"HTTP/1.0 404"), resp
     resp = handle_request(b"garbage", PopState(), "", now=0.0)
     assert resp.startswith(b"HTTP/1.0 400"), resp
+
+
+def test_ping_and_missing_token():
+    st = PopState()
+    resp = handle_request(_raw(path="/ping", body=b"{}"), st, "s3cr3t", 5, "1.2")
+    assert resp.startswith(b"HTTP/1.0 200") and b'"1.2"' in resp, resp
+    assert st.contact == 5
+    for sent in ("", "x", None):  # no token on the Pico: refuse everything
+        resp = handle_request(_raw(token=sent, body=b"{}"), PopState(), "", 0)
+        assert resp.startswith(b"HTTP/1.0 401"), resp
+
+
+def test_idle_says_whether_the_pc_is_there():
+    st = PopState()
+    assert st.screen(0)["lines"][0] == "PC not connected"
+    st.heard(10)
+    assert st.screen(85)["lines"][0] == "Ready for pops"
+    assert st.screen(86)["lines"][0] == "PC not connected"
+    assert st.screen(609)["level"] == "dim"
+    assert st.screen(610) == {"level": "off"}
+    st.heard(700)
+    assert st.screen(700)["lines"][0] == "Ready for pops"
+    fresh = PopState()
+    fresh.screen(0)
+    assert fresh.screen(600) == {"level": "off"}, "never heard from the PC"
+
+
+def test_pops_side_by_side():
+    st = PopState()
+    st.apply({"id": "a", "type": "pop", "map": "A", "expires": 90}, 0)
+    st.apply({"id": "b", "type": "pop", "map": "B", "expires": 20}, 5)
+    s = st.screen(6)
+    assert s["title"] == "2 QUEUES POPPED!" and s["lines"] == ["B"], s
+    s = st.screen(30)
+    assert s["title"] == "QUEUE POPPED!" and s["lines"] == ["A"], s
+    st.apply({"id": "a", "type": "pop", "map": "A", "expires": 55}, 30)  # resent
+    assert st.screen(30)["title"] == "QUEUE POPPED!"
+    assert st.screen(30)["big"] == "0:55"
+    st.apply({"type": "test", "map": "T"}, 31)
+    assert st.screen(32)["lines"] == ["A"], "a test must not hide a pop"
+    for i in range(20):
+        st.apply({"id": str(i), "type": "pop"}, 40)
+    assert len(st.pops) == 5
+
+
+def test_odd_values():
+    for value in (90000, 10 ** 12, float("inf"), "abc", None, [], {}):
+        st = PopState()
+        st.apply({"type": "pop", "expires": value, "waited": value}, 0)
+        s = st.screen(0)
+        assert s["big"] == "1:30" and len(s["foot"]) <= 18, (value, s)
+
+
+def test_accents():
+    st = PopState()
+    st.apply({"type": "pop", "map": "Zo\xeb's F\xf8rt \u4e2d", "expires": 9}, 0)
+    assert st.screen(0)["lines"] == ["Zoe's Fort ?"], st.screen(0)
 
 
 class _FakePin:
@@ -142,8 +200,11 @@ class _FakeSSD1306(_FakeFrame):
         self.levels = []
         self.shows = 0
 
-    def contrast(self, v):
-        self.levels.append(v)
+    def configure(self, contrast):
+        self.levels.append(contrast)
+
+    def poweroff(self):
+        self.levels.append("off")
 
     def show(self):
         self.shows += 1
@@ -190,9 +251,12 @@ def test_display_layout_respects_the_colour_split():
             screens += [st.screen(t) for t in range(9)]
     st = PopState()
     screens += [st.screen(m * 60, "192.168.100.200") for m in range(4)]
+    for i in range(3):
+        st.apply({"id": i, "type": "pop", "map": "x" * 18, "waited": 10 ** 9}, 0)
+    screens += [st.screen(0), st.screen(1)]
     for s in screens:
         d.show(s)
-        assert not d.broken, s
+        assert d.last is not None, s
         assert d.buf.calls, s
         for call in d.buf.calls:
             _, _, x, y, w, h = call
@@ -219,9 +283,12 @@ def test_display_brightness():
     d = _display([0x3C])
     st = PopState()
     d.show(st.screen(0))
+    d.show({"level": "off"})
+    d.show({"level": "off"})
     st.apply({"type": "pop"}, 0)
     d.show(st.screen(0))
-    assert d.buf.levels == [0x10, 0xFF], d.buf.levels
+    d.show(st.screen(1))  # settings are sent again with every redraw
+    assert d.buf.levels == [0x10, "off", 0xFF, 0xFF], d.buf.levels
 
 
 def test_display_found_later():

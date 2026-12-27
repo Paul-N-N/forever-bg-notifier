@@ -35,8 +35,14 @@ class SSD1306(framebuf.FrameBuffer):
         self.init_display()
  
     def init_display(self):
+        self.write_cmd(SET_DISP | 0x00)  # off
+        self.configure()
+        self.fill(0)
+        self.show()
+ 
+    def configure(self, contrast=0xFF):
+        """Send every setting and turn the panel on, keeping its picture."""
         for cmd in (
-            SET_DISP | 0x00,  # off
             # address setting
             SET_MEM_ADDR,
             0x00,  # horizontal
@@ -59,7 +65,7 @@ class SSD1306(framebuf.FrameBuffer):
             0x30,  # 0.83*Vcc
             # display
             SET_CONTRAST,
-            0xFF,  # maximum
+            contrast,
             SET_ENTIRE_ON,  # output follows RAM contents
             SET_NORM_INV,  # not inverted
             # charge pump
@@ -68,8 +74,6 @@ class SSD1306(framebuf.FrameBuffer):
             SET_DISP | 0x01,
         ):  # on
             self.write_cmd(cmd)
-        self.fill(0)
-        self.show()
  
     def poweroff(self):
         self.write_cmd(SET_DISP | 0x00)

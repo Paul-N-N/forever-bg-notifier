@@ -57,8 +57,12 @@ class EspNet:
         self._parts = {}  # link id -> request bytes so far
         self._link_up = False
 
-    def connect(self, ssid, password):
-        ok = bool(self.esp.connect(ssid, password))
+    def connect(self, ssid, password, on_wait=None):
+        self.esp.on_wait = on_wait
+        try:
+            ok = bool(self.esp.connect(ssid, password))
+        finally:
+            self.esp.on_wait = None
         self._link_up = ok
         if ok:
             try:
@@ -152,7 +156,7 @@ class StdNet:
         self.wlan = network.WLAN(network.STA_IF)
         self.sock = None
 
-    def connect(self, ssid, password):
+    def connect(self, ssid, password, on_wait=None):
         import time
         self.wlan.active(True)
         try:
@@ -163,6 +167,8 @@ class StdNet:
         while not self.wlan.isconnected():
             if time.ticks_diff(deadline, time.ticks_ms()) <= 0:
                 return False
+            if on_wait is not None:
+                on_wait()
             time.sleep_ms(100)
         return True
 

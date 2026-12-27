@@ -28,6 +28,7 @@ class ESP8285:
             self._uart = UART(uart_id, baudrate)
         self._rxbuf = b""
         self._connected = False
+        self.on_wait = None  # called while a command waits for its reply
 
     # ------------------------------------------------------------------ #
     #  Low-level AT command helpers
@@ -56,6 +57,8 @@ class ESP8285:
                     break
                 if b"\nERROR\r\n" in data or b"\nFAIL\r\n" in data:
                     break
+            elif self.on_wait is not None:
+                self.on_wait()
         self._rxbuf += data
         return ok, data
 
