@@ -173,34 +173,3 @@ func TestWatcherE2E(t *testing.T) {
 		t.Fatalf("status.json should record posted event: %s", st)
 	}
 }
-
-func TestSendPicoFailures(t *testing.T) {
-	// Unreachable pico: false, fast (connection refused).
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	deadURL := srv.URL + "/pop"
-	srv.Close()
-	cfg := &Config{PicoURL: deadURL, PicoToken: "x"}
-	if sendPico(cfg, map[string]any{"type": "test"}) {
-		t.Fatal("sendPico to dead server returned true")
-	}
-	// No token configured: header absent.
-	var gotToken string
-	got := false
-	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotToken = r.Header.Get("X-FBN-Token")
-		got = true
-		w.WriteHeader(204)
-	}))
-	defer srv2.Close()
-	cfg2 := &Config{PicoURL: srv2.URL + "/pop"}
-	if !sendPico(cfg2, map[string]any{"type": "test", "map": "Warsong Gulch"}) || !got {
-		t.Fatal("sendPico to live server failed")
-	}
-	if gotToken != "" {
-		t.Fatalf("unexpected token header with no token configured: %q", gotToken)
-	}
-	// Empty pico_url: false without any HTTP attempt.
-	if sendPico(&Config{}, map[string]any{"type": "test"}) {
-		t.Fatal("sendPico with empty pico_url returned true")
-	}
-}

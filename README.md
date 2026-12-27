@@ -126,7 +126,7 @@ below drive the same settings:
 Companion flags: `--dry-run` (decode + log; nothing is posted or
 deleted), `--once` (post any signal from the last 2 minutes, then exit), `--self-test` (codec round-trip check),
 `--test-discord`, `--test-pico` (Pico display only), `--status` (config summary with obfuscated webhook +
-warnings, no posting).
+warnings, and whether the Pico answers; no posting).
 
 ## Notes & limitations
 
@@ -159,7 +159,9 @@ warnings, no posting).
   shows what the client reported.
 - **Companion can't find the folder:** set `screenshots_dir` explicitly; in
   WSL remember the `/mnt/c/...` path form.
-- **Pico display not updating:** check the IP on its idle screen matches
+- **Pico display not updating:** `PC not connected` means the companion
+  isn't running or can't reach it; its screen turns off after 10 minutes of
+  that. Run the companion with `--status`, then check the IP on its idle screen matches
   `pico_url`, both are on the same LAN/WiFi band, and `pico_token`
   matches its `secrets.json` (401s log as a timestamped `[warn]`). Try
   `--test-pico` and the `curl` example in `pico/wiring.md`.

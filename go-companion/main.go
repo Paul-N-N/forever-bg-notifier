@@ -34,10 +34,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-const companionVersion = "1.1.0-test"
+const companionVersion = "1.1.0-test2"
 
 type Config struct {
 	WebhookURL      string  `json:"webhook_url"`
@@ -52,7 +53,11 @@ type Config struct {
 	configPath string
 	configDir  string
 	shotsDir   string
+
+	mu         sync.Mutex // guards the fields below, status.json and "seen"
 	picoLast   string
+	lastEvent  string
+	lastDetail string
 }
 
 func boolVal(p *bool, def bool) bool {
@@ -178,12 +183,20 @@ func statusPath(cfg *Config) string {
 }
 
 func writeStatus(cfg *Config, event, detail string) {
+	cfg.mu.Lock()
+	defer cfg.mu.Unlock()
+	cfg.lastEvent, cfg.lastDetail = event, detail
+	saveStatus(cfg)
+}
+
+// saveStatus writes status.json; the caller holds cfg.mu.
+func saveStatus(cfg *Config) {
 	url, uid := discordConfig(cfg)
 	ok, reason, _, _ := validateWebhook(url)
 	data := map[string]any{
 		"updated_at":           time.Now().UTC().Format("2006-01-02T15:04:05Z"),
-		"event":                event,
-		"detail":               detail,
+		"event":                cfg.lastEvent,
+		"detail":               cfg.lastDetail,
 		"watching":             cfg.shotsDir,
 		"webhook":              obfuscateWebhook(url),
 		"webhook_valid_format": ok,
@@ -384,62 +397,6 @@ func minFloat(a, b float64) float64 {
 	return b
 }
 
-// picoPayload is the subset of a signal sent to the Pico display.
-func picoPayload(payload map[string]any) map[string]any {
-	out := map[string]any{}
-	for _, k := range []string{"type", "map", "char", "waited", "expires", "queueType"} {
-		if v, ok := payload[k]; ok {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-// sendPico POSTs a pop to the Pico's LAN HTTP server (plain HTTP, no
-// TLS -- the Pico clone's WiFi stack can't do HTTPS; LAN only). Short
-// retries; logs its own failure like sendDiscord. Caller decides
-// success logging.
-func sendPico(cfg *Config, payload map[string]any) bool {
-	url := strings.TrimSpace(cfg.PicoURL)
-	if url == "" {
-		return false
-	}
-	data, _ := json.Marshal(picoPayload(payload))
-	client := &http.Client{Timeout: 5 * time.Second}
-	var lastErr string
-	for attempt := 0; attempt < 2; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
-		if err != nil {
-			lastErr = err.Error()
-			break
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("User-Agent", "ForeverBGNotifier-companion/"+companionVersion)
-		if tok := strings.TrimSpace(cfg.PicoToken); tok != "" {
-			req.Header.Set("X-FBN-Token", tok)
-		}
-		resp, err := client.Do(req)
-		if err != nil {
-			lastErr = err.Error()
-		} else {
-			detailBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			resp.Body.Close()
-			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-				return true
-			}
-			lastErr = fmt.Sprintf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(string(detailBytes)))
-			if resp.StatusCode < 500 {
-				break
-			}
-		}
-		if attempt == 0 {
-			time.Sleep(500 * time.Millisecond)
-		}
-	}
-	errorf("Pico display post failed after retries: %s", lastErr)
-	return false
-}
-
 // ---------------------------------------------------------------- screenshots dir
 
 func findScreenshotsDir(cfg *Config) string {
@@ -583,19 +540,41 @@ func adjustExpires(payload map[string]any, path string) {
 	payload["expires"] = max(0, expires-float64(int(age.Seconds())))
 }
 
+// scanOnce handles every new signal in shotsDir and waits until all of
+// them are delivered or given up on.
 func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
-	cfg.shotsDir = shotsDir
-	for _, p := range listImages(shotsDir) {
-		key, ok := fileKey(p)
-		if !ok || seen[key] {
-			continue
+	var wg sync.WaitGroup
+	startScan(cfg, shotsDir, seen, dryRun, picoOnceWindow, &wg)
+	wg.Wait()
+}
+
+// startScan decodes new signals and delivers each in the background, so
+// a slow Discord or Pico never holds up the next pop. seen is guarded
+// by cfg.mu. picoLimit caps the Pico retries (0 = until the pop ends).
+func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, picoLimit time.Duration, wg *sync.WaitGroup) {
+	if cfg.shotsDir != shotsDir {
+		cfg.shotsDir = shotsDir
+	}
+	// claim marks key as handled; false when it already was.
+	claim := func(key string) bool {
+		cfg.mu.Lock()
+		defer cfg.mu.Unlock()
+		if seen[key] {
+			return false
 		}
 		seen[key] = true
+		return true
+	}
+	for _, p := range listImages(shotsDir) {
+		key, ok := fileKey(p)
+		if !ok || !claim(key) {
+			continue
+		}
 		finalKey, ok := waitStable(p)
 		if !ok {
 			continue
 		}
-		seen[finalKey] = true
+		claim(finalKey)
 		img, err := loadGray(p)
 		var payloadBytes []byte
 		var diag Diag
@@ -618,71 +597,83 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 			continue
 		}
 		adjustExpires(payload, p)
-		stamp := time.Now().Format("15:04:05")
-		fmt.Printf("[%s] signal in %s: %s %s (%s)\n", stamp, filepath.Base(p),
+		fmt.Printf("[%s] signal in %s: %s %s (%s)\n", time.Now().Format("15:04:05"), filepath.Base(p),
 			strField(payload, "type"), strField(payload, "map"), strField(payload, "char"))
-		effURL, effUID := discordConfig(cfg)
-		body := buildDiscordBody(payload, effUID, cfg)
-		usePico := strings.TrimSpace(cfg.PicoURL) != ""
 		if dryRun {
-			raw, _ := json.Marshal(body)
+			_, effUID := discordConfig(cfg)
+			raw, _ := json.Marshal(buildDiscordBody(payload, effUID, cfg))
 			fmt.Printf("[dry-run] would post: %s\n", truncate(string(raw), 400))
-			if usePico {
+			if picoEnabled(cfg) {
 				raw, _ := json.Marshal(picoPayload(payload))
 				fmt.Printf("[dry-run] would post to pico: %s\n", truncate(string(raw), 400))
 			}
 			continue // nothing was posted, so the file stays
 		}
-		// The Pico push runs alongside Discord so neither delays the
-		// other, and only once per signal even if Discord is retried.
-		var picoDone chan bool
-		if picoKey := "pico|" + finalKey; usePico && !seen[picoKey] {
-			seen[picoKey] = true
-			picoDone = make(chan bool, 1)
-			go func() { picoDone <- sendPico(cfg, payload) }()
+		// Once per signal, even if Discord is retried on a later scan.
+		if picoEnabled(cfg) && claim("pico|"+finalKey) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := sendPico(cfg, finalKey, payload, picoLimit); err != nil {
+					errorf("pico: %s not shown: %v", strField(payload, "map"), err)
+					setPicoStatus(cfg, "failed")
+					return
+				}
+				fmt.Printf("[%s] pico: posted %s to display\n", time.Now().Format("15:04:05"), strField(payload, "map"))
+				setPicoStatus(cfg, "posted")
+			}()
 		}
-		posted, retryable := false, false
-		event, detail := "post_failed", fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map"))
-		okFmt, reason, _, _ := validateWebhook(effURL)
-		if strings.TrimSpace(effURL) == "" {
-			warnf("no webhook configured. Set webhook_url in config.json.")
-			event, detail = "webhook_invalid", reason
-		} else {
-			if !okFmt {
-				warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
-					reason, obfuscateWebhook(effURL))
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if postSignal(cfg, p, payload) {
+				cfg.mu.Lock()
+				delete(seen, key)
+				delete(seen, finalKey)
+				cfg.mu.Unlock()
 			}
-			posted, retryable = sendDiscord(effURL, body)
-			if posted {
-				event = "posted"
-			}
+		}()
+	}
+}
+
+// postSignal posts one signal to Discord and deletes its file. It
+// returns true when a later scan should try again.
+func postSignal(cfg *Config, p string, payload map[string]any) (again bool) {
+	effURL, effUID := discordConfig(cfg)
+	body := buildDiscordBody(payload, effUID, cfg)
+	posted, retryable := false, false
+	event, detail := "post_failed", fmt.Sprintf("%s %s", strField(payload, "type"), strField(payload, "map"))
+	okFmt, reason, _, _ := validateWebhook(effURL)
+	if strings.TrimSpace(effURL) == "" {
+		warnf("no webhook configured. Set webhook_url in config.json.")
+		event, detail = "webhook_invalid", reason
+	} else {
+		if !okFmt {
+			warnf("webhook URL looks malformed: %s (%s); attempting anyway.",
+				reason, obfuscateWebhook(effURL))
 		}
-		if picoDone != nil {
-			if <-picoDone {
-				cfg.picoLast = "posted"
-				fmt.Printf("[%s] pico: posted %s to display\n", stamp, strField(payload, "map"))
-			} else {
-				cfg.picoLast = "failed"
-				warnf("pico post failed; leaving Discord/file handling unchanged")
-			}
-		}
-		writeStatus(cfg, event, detail)
-		if posted && boolVal(cfg.DeleteAfterPost, true) {
-			if err := os.Remove(p); err == nil {
-				fmt.Printf("[%s] posted to Discord and deleted %s\n", stamp, filepath.Base(p))
-			} else {
-				warnf("posted but could not delete %s: %v", filepath.Base(p), err)
-			}
-		} else if posted {
-			fmt.Printf("[%s] posted to Discord (keeping %s)\n", stamp, filepath.Base(p))
-		} else if retryable && isFresh(p) {
-			delete(seen, key)
-			delete(seen, finalKey)
-			warnf("post failed; will retry %s", filepath.Base(p))
-		} else {
-			warnf("post failed; leaving %s in place (ignored this run)", filepath.Base(p))
+		posted, retryable = sendDiscord(effURL, body)
+		if posted {
+			event = "posted"
 		}
 	}
+	writeStatus(cfg, event, detail)
+	stamp := time.Now().Format("15:04:05")
+	if posted && boolVal(cfg.DeleteAfterPost, true) {
+		if err := os.Remove(p); err == nil {
+			fmt.Printf("[%s] posted to Discord and deleted %s\n", stamp, filepath.Base(p))
+		} else {
+			warnf("posted but could not delete %s: %v", filepath.Base(p), err)
+		}
+	} else if posted {
+		fmt.Printf("[%s] posted to Discord (keeping %s)\n", stamp, filepath.Base(p))
+	} else if retryable && isFresh(p) {
+		warnf("post failed; will retry %s", filepath.Base(p))
+		return true
+	} else {
+		warnf("post failed; leaving %s in place (ignored this run)", filepath.Base(p))
+	}
+	return false
 }
 
 // baseline marks the files already in dir as seen, except ones recent
@@ -760,6 +751,11 @@ func printStatus(cfg *Config) int {
 	}
 	if strings.TrimSpace(cfg.PicoURL) != "" {
 		fmt.Printf("pico_url: %s (token %s)\n", cfg.PicoURL, map[bool]string{true: "set", false: "not set"}[strings.TrimSpace(cfg.PicoToken) != ""])
+		if version, err := pingPico(cfg); err == nil {
+			fmt.Printf("pico: answering (firmware %s)\n", valueOr(version, "unknown"))
+		} else {
+			fmt.Printf("pico: WARNING not answering: %v\n", err)
+		}
 	} else {
 		fmt.Println("pico_url: not configured (optional Pico OLED display disabled)")
 	}
@@ -981,10 +977,12 @@ func run(args []string) int {
 			return 2
 		}
 		body := map[string]any{"type": "test", "map": "Warsong Gulch", "char": "Companion"}
-		if sendPico(cfg, body) {
+		err := sendPico(cfg, "", body, picoOnceWindow)
+		if err == nil {
 			fmt.Println("test ping sent to pico")
 			return 0
 		}
+		errorf("pico: %v", err)
 		fmt.Println("test ping FAILED (see above)")
 		return 1
 	}
@@ -1043,14 +1041,18 @@ func run(args []string) int {
 		os.Exit(0)
 	}()
 
-	for {
+	if *onceFlag {
 		scanOnce(cfg, shotsDir, seen, dryRun)
-		if *onceFlag {
-			break
-		}
+		return 0
+	}
+	if picoEnabled(cfg) && !dryRun {
+		go watchPico(cfg, nil)
+	}
+	var wg sync.WaitGroup
+	for {
+		startScan(cfg, shotsDir, seen, dryRun, 0, &wg)
 		time.Sleep(time.Duration(poll * float64(time.Second)))
 	}
-	return 0
 }
 
 func valueOr(s, def string) string {

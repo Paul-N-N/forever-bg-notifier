@@ -13,6 +13,10 @@ webhook @mention.
 - Addon deploy (local install): copy `ForeverBGNotifier/` into
   `<WoW>/_forever_/Interface/AddOns/` — live-install step, ask first
 
+## Versions
+Before tagging, set the same version in `ForeverBGNotifier.toc`,
+`companionVersion` (go-companion/main.go) and `VERSION` (pico/main.py).
+
 ## Testing
 All suites must pass before declaring done: Go unit tests (fixtures incl.
 scaled grid and the 11.25px-pitch seam regression; mock Discord and mock
@@ -25,7 +29,7 @@ windowed and fullscreen).
 - `ForeverBGNotifier/` — addon (Core.lua: detection + strip encoding,
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
-  strip codec), `testdata/` fixtures, `QUICKSTART.txt`
+  strip codec, pico.go: Pico display link), `testdata/` fixtures, `QUICKSTART.txt`
 - `pico/` — Pico W (RP2040 + ESP8285 clone) MicroPython firmware (main.py HTTP server, lib/
   display+state+http logic, wiring.md, secrets.example.json)
 - `assets/` — screenshots used in README
