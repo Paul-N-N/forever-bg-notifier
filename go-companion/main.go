@@ -37,7 +37,7 @@ import (
 	"time"
 )
 
-const companionVersion = "1.0.1"
+const companionVersion = "1.1.0-test"
 
 type Config struct {
 	WebhookURL      string  `json:"webhook_url"`
