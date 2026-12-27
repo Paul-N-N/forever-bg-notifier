@@ -19,6 +19,12 @@ jobs:
         working-directory: go-companion
         run: go test ./...
 
+      - name: Test Pico firmware
+        run: |
+          python pico/tests/test_pico.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python pico/tests/test_net.py
+
       - name: Build Windows companion exe
         working-directory: go-companion
         run: |
@@ -37,6 +43,12 @@ jobs:
 
           $ver = $env:GITHUB_REF_NAME -replace '^v',''
           Compress-Archive -Path "ForeverBGNotifier" -DestinationPath "dist\ForeverBGNotifier-v$ver.zip"
+
+          $pico = "dist\stage-pico\pico"
+          New-Item -ItemType Directory -Force "$pico\lib" | Out-Null
+          Copy-Item pico\main.py, pico\README.md, pico\wiring.md, pico\secrets.example.json $pico
+          Copy-Item pico\lib\*.py "$pico\lib"
+          Compress-Archive -Path $pico -DestinationPath "dist\pico-display-v$ver.zip"
 
           Push-Location dist
           Get-ChildItem *.zip | Sort-Object Name | ForEach-Object {
@@ -58,9 +70,11 @@ jobs:
             Assets:
             - ForeverBGNotifier-${{ github.ref_name }}.zip — addon (copy folder into _forever_\Interface\AddOns, restart WoW)
             - companion-windows-amd64.zip — Go companion exe + quickstart
+            - pico-display-${{ github.ref_name }}.zip — optional: firmware and wiring guide for the Pico W OLED display
 
             See README for setup. The companion is required for Discord pings (WoW addons cannot access the network); the addon alone gives in-game print/sound alerts.
           files: |
             dist/ForeverBGNotifier-*.zip
             dist/companion-windows-amd64.zip
+            dist/pico-display-*.zip
             dist/SHA256SUMS

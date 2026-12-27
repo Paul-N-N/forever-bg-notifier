@@ -1,0 +1,25 @@
+name: Tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Go companion
+        working-directory: go-companion
+        run: |
+          go vet ./...
+          go test -race ./...
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o /dev/null .
+      - name: Pico firmware
+        run: |
+          python3 pico/tests/test_pico.py
+          python3 pico/tests/test_net.py
