@@ -75,7 +75,7 @@ var (
 	pShellExecute    = libShell.NewProc("ShellExecuteW")
 	pCreateFont      = libGdi.NewProc("CreateFontW")
 	pSetTextColor    = libGdi.NewProc("SetTextColor")
-	pSetBkMode       = libGdi.NewProc("SetBkMode")
+	pSetBkColor      = libGdi.NewProc("SetBkColor")
 
 	pRegSetKeyValue    = libReg.NewProc("RegSetKeyValueW")
 	pRegGetValue       = libReg.NewProc("RegGetValueW")
@@ -180,8 +180,8 @@ func wide(s string) *uint16 {
 	return p
 }
 
-// str marks text for win.
-type str string
+// text16 marks text for win.
+type text16 string
 
 // win makes one Windows call. It keeps texts and pointers in args alive
 // until the call is over, which a bare uintptr would not.
@@ -195,7 +195,7 @@ func winErr(p *syscall.LazyProc, args ...any) (uintptr, error) {
 	keep := make([]unsafe.Pointer, len(args))
 	for i, arg := range args {
 		switch v := arg.(type) {
-		case str:
+		case text16:
 			keep[i] = unsafe.Pointer(wide(string(v)))
 			raw[i] = uintptr(keep[i])
 		case unsafe.Pointer:
@@ -274,7 +274,7 @@ type instance struct {
 }
 
 func (i *instance) take() bool {
-	h, err := winErr(pCreateMutex, 0, 0, str(i.name))
+	h, err := winErr(pCreateMutex, 0, 0, text16(i.name))
 	if h != 0 && err == alreadyExists {
 		syscall.CloseHandle(syscall.Handle(h))
 		return false
@@ -293,7 +293,7 @@ func (i *instance) release() {
 // showOther brings up the window of the copy that is already running.
 func showOther(class string) {
 	for try := 0; try < 20; try++ { // it may just be starting
-		if hwnd := win(pFindWindow, str(class), 0); hwnd != 0 {
+		if hwnd := win(pFindWindow, text16(class), 0); hwnd != 0 {
 			win(pAllowSetForeground, ^uintptr(0)) // any process
 			win(pPostMessage, hwnd, wmShow, 0, 0)
 			return
@@ -326,7 +326,7 @@ func runApp(a *app) error {
 	}
 	w := &window{a: a, one: one, class: class}
 	if err := w.create(); err != nil {
-		win(pMessageBox, 0, str(err.Error()), str(a.name), mbError)
+		win(pMessageBox, 0, text16(err.Error()), text16(a.name), mbError)
 		return err
 	}
 	a.mu.Lock()
@@ -400,7 +400,7 @@ func reportReady(a *app, w *window, event string, strict bool) {
 		os.Exit(1)
 	}
 	const modifyState = 2
-	if h := win(pOpenEvent, modifyState, 0, str(event)); h != 0 {
+	if h := win(pOpenEvent, modifyState, 0, text16(event)); h != 0 {
 		win(pSetEvent, h)
 		syscall.CloseHandle(syscall.Handle(h))
 	}
@@ -411,7 +411,7 @@ func reportReady(a *app, w *window, event string, strict bool) {
 func (w *window) handoff(u *updater) error {
 	a := w.a
 	event := fmt.Sprintf(`Local\%sReady%d`, a.id, os.Getpid())
-	h, err := winErr(pCreateEvent, 0, 1, 0, str(event))
+	h, err := winErr(pCreateEvent, 0, 1, 0, text16(event))
 	if h == 0 {
 		return err
 	}
@@ -535,13 +535,13 @@ func (w *window) create() error {
 	metric := func(i uintptr) uintptr { n := win(pGetSystemMetrics, i); return n }
 	load := func(name string, size uintptr) uintptr {
 		const imageIcon = 1
-		h := win(pLoadImage, module, str(name), imageIcon, size, size, 0)
+		h := win(pLoadImage, module, text16(name), imageIcon, size, size, 0)
 		return h
 	}
 	small, big := metric(49), metric(11) // SM_CXSMICON, SM_CXICON
 	w.icon, w.badIcon = load("APP", small), load("BAD", small)
 	cursor := win(pLoadCursor, 0, 32512) // the arrow
-	msg := win(pRegisterMessage, str("TaskbarCreated"))
+	msg := win(pRegisterMessage, text16("TaskbarCreated"))
 	w.taskbarCreated = uint32(msg)
 
 	const colorWindow = 5
@@ -556,17 +556,17 @@ func (w *window) create() error {
 		clipKids   = 0x02000000
 		useDefault = 0x80000000
 	)
-	hwnd, err := winErr(pCreateWindow, 0, str(w.class), str(w.a.name+" "+w.a.version), overlapped|clipKids,
+	hwnd, err := winErr(pCreateWindow, 0, text16(w.class), text16(w.a.name+" "+w.a.version), overlapped|clipKids,
 		useDefault, useDefault, uintptr(w.px(620)), uintptr(w.px(440)), 0, 0, module, 0)
 	if hwnd == 0 {
 		return fmt.Errorf("cannot make the window: %w", err)
 	}
 	w.hwnd = hwnd
 
-	font := win(pCreateFont, uintptr(-w.px(12)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, str("Segoe UI"))
+	font := win(pCreateFont, uintptr(-w.px(12)), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, text16("Segoe UI"))
 	control := func(class, text string, style, id uintptr) uintptr {
 		const childVisible = 0x50000000
-		h := win(pCreateWindow, 0, str(class), str(text), childVisible|style, 0, 0, 0, 0, hwnd, id, module, 0)
+		h := win(pCreateWindow, 0, text16(class), text16(text), childVisible|style, 0, 0, 0, 0, hwnd, id, module, 0)
 		win(pSendMessage, h, wmSetFont, font, 1)
 		return h
 	}
@@ -661,11 +661,11 @@ func (w *window) proc(hwnd, msg, wParam, lParam uintptr) uintptr {
 		return 0
 	case wmCtlColorStatic:
 		if color, ok := w.colorOf(lParam); ok {
-			const transparent = 1
+			const colorWindow = 5
 			win(pSetTextColor, wParam, color)
-			win(pSetBkMode, wParam, transparent)
-			brush := win(pGetSysColorBrush, 5) // COLOR_WINDOW
-			return brush
+			// Not transparent: the log would draw its text over itself.
+			win(pSetBkColor, wParam, win(pGetSysColor, colorWindow))
+			return win(pGetSysColorBrush, colorWindow)
 		}
 	case w.taskbarCreated: // Explorer restarted
 		w.iconShown = false
@@ -794,7 +794,7 @@ func (w *window) save(edit func(*settings)) {
 }
 
 func (w *window) ask(text string, kind uintptr) uintptr {
-	answer := win(pMessageBox, w.hwnd, str(text), str(w.a.name), kind|mbQuestion)
+	answer := win(pMessageBox, w.hwnd, text16(text), text16(w.a.name), kind|mbQuestion)
 	return answer
 }
 
@@ -814,7 +814,7 @@ func (w *window) command(id int) {
 			go a.test()
 		}
 	case cmdConfig:
-		if r := win(pShellExecute, w.hwnd, 0, str("notepad.exe"), str(`"`+a.config+`"`), 0, swShow); r <= 32 {
+		if r := win(pShellExecute, w.hwnd, 0, text16("notepad.exe"), text16(`"`+a.config+`"`), 0, swShow); r <= 32 {
 			a.logf("could not open %s", a.config)
 		}
 	case cmdQuit:
@@ -862,8 +862,8 @@ func (w *window) tick() {
 		if i < len(old) && old[i] == r {
 			continue
 		}
-		win(pSetWindowText, w.labels[i], str(r.Label))
-		win(pSetWindowText, w.values[i], str(r.Value))
+		win(pSetWindowText, w.labels[i], text16(r.Label))
+		win(pSetWindowText, w.values[i], text16(r.Value))
 		win(pInvalidateRect, w.values[i], 0, 1)
 	}
 	if len(rows) != len(old) {
@@ -880,10 +880,10 @@ func (w *window) tick() {
 		all, _ := w.a.log.since(0)
 		text = strings.Join(all, "\r\n") + "\r\n"
 		w.logSize = len(text)
-		win(pSetWindowText, w.logBox, str(""))
+		win(pSetWindowText, w.logBox, text16(""))
 	}
 	win(pSendMessage, w.logBox, emSetSel, 1<<30, 1<<30)
-	win(pSendMessage, w.logBox, emReplaceSel, 0, str(text))
+	win(pSendMessage, w.logBox, emReplaceSel, 0, text16(text))
 }
 
 // ---------------------------------------------------------------- tray
@@ -959,7 +959,7 @@ func (w *window) menu() {
 		if ticked {
 			flags = 0x8
 		}
-		win(pAppendMenu, menu, flags, id, str(text))
+		win(pAppendMenu, menu, flags, id, text16(text))
 	}
 	line := func() { win(pAppendMenu, menu, 0x800, 0, 0) }
 	s := w.a.settings.get()
@@ -1008,7 +1008,7 @@ func (w *window) startup() bool {
 	var buf [1024]uint16
 	size := uint32(unsafe.Sizeof(buf))
 	const stringOnly = 0x2
-	r := win(pRegGetValue, currentUser, str(runKey), str(w.a.id), stringOnly, 0,
+	r := win(pRegGetValue, currentUser, text16(runKey), text16(w.a.id), stringOnly, 0,
 		unsafe.Pointer(&buf[0]), unsafe.Pointer(&size))
 	return r == 0 && strings.EqualFold(syscall.UTF16ToString(buf[:]), w.startupCommand())
 }
@@ -1018,10 +1018,10 @@ func (w *window) setStartup(on bool) error {
 	if on {
 		value := syscall.StringToUTF16(w.startupCommand())
 		const regSZ = 1
-		r = win(pRegSetKeyValue, currentUser, str(runKey), str(w.a.id), regSZ,
+		r = win(pRegSetKeyValue, currentUser, text16(runKey), text16(w.a.id), regSZ,
 			unsafe.Pointer(&value[0]), uintptr(2*len(value)))
 	} else {
-		r = win(pRegDeleteKeyValue, currentUser, str(runKey), str(w.a.id))
+		r = win(pRegDeleteKeyValue, currentUser, text16(runKey), text16(w.a.id))
 	}
 	if r != 0 {
 		return syscall.Errno(r)

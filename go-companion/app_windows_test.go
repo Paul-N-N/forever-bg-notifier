@@ -8,7 +8,7 @@ import (
 func TestStartWithWindows(t *testing.T) {
 	defer func(key string) { runKey = key }(runKey)
 	runKey = `Software\CompanionWindowTest`
-	defer win(libReg.NewProc("RegDeleteKeyW"), currentUser, str(runKey))
+	defer win(libReg.NewProc("RegDeleteKeyW"), currentUser, text16(runKey))
 	w := &window{a: &app{id: "Test", args: []string{"--config", `C:\some folder\config.json`}}}
 	if w.startup() {
 		t.Fatal("on before it was set")
