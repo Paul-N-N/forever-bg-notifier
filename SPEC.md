@@ -41,11 +41,13 @@ player's own screenshots are never touched or uploaded.
   `delete_after_post` off, a restart inside the 2 minutes can ping twice
 - Older leftover signals are deleted at startup without posting (newest
   20 per start), unless `delete_after_post` is off
+- On Windows the companion has a small window and a tray icon
+  (see "Window and tray" below)
 - `--once` does the same startup handling and a single scan, then exits;
   `--dry-run` decodes and logs but never posts or deletes
 - Config via local `config.json` (webhook URL, mention user ID,
   screenshots dir, poll interval, delete-after-post, ntfy, displays);
-  `--status`, `--test-discord`, `--test-ntfy`, `--test-pico`, `--test-tablet`, `--dry-run`, `--once`, `--self-test` diagnostics;
+  `--status`, `--version`, `--window`, `--tray`, `--test-discord`, `--test-ntfy`, `--test-pico`, `--test-tablet`, `--dry-run`, `--once`, `--self-test` diagnostics;
   timestamped `[warn]`/`[error]` log lines
 
 ## Wire protocol (v1)
@@ -169,6 +171,35 @@ stays required: the signal file is still deleted after the Discord post.
   message into a page request that looks like a success.
 - `--test-ntfy` sends one test; `--status` asks the server's `/v1/health`,
   which does not check the topic or token. The token is never printed.
+
+## Window and tray (Windows)
+Double-clicking the exe opens a small native window. Started from a terminal
+without flags it stays there and logs as before; `--window` and `--tray`
+(start hidden) override that. All other flags always run in the terminal.
+
+- **Window:** the watched folder, last pop, and the state of Discord and of
+  each configured display and ntfy; the recent log; `Send test` (one test to
+  every configured receiver), `Open config` and `Quit`. Config changes need a
+  restart. A startup error stays visible here instead of ending the program.
+- **Minimise** always hides to the tray; the first time, a notification says so.
+- **X** asks once whether to keep running in the tray or quit, and remembers it.
+- **Tray icon:** a click opens the window. The menu has `Open`, `Send test`,
+  `X hides to tray`, `Start with Windows` (off until ticked; a per-user `Run`
+  entry with `--tray`), `Quit`.
+  The icon gets a red dot while a receiver is failing or startup failed.
+- **Notification:** one per signal that could not be posted to Discord, at the
+  first failure. None for normal pops.
+- **One copy:** a second start shows the running one's window and ends. A dry
+  run counts separately. Copies in a terminal are not checked.
+- First-run setup asks its questions in a console, then the window opens.
+- The answers above are kept in `settings.json` beside `config.json`; the
+  window never writes `config.json`. The log is `companion.log` there, cut
+  back to its newest half at 1 MB.
+
+Windows calls come from Go's standard library: no UI framework, no web view,
+no open port. The exe stays a console program so the flags work in a terminal;
+its manifest stops the console appearing on Windows 11 24H2 and later. Older
+versions show one briefly.
 
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows

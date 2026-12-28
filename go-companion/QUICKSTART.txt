@@ -11,9 +11,15 @@ Forever BG Notifier -- companion quickstart
      skips it, but then pings may not push to your phone)
    It auto-detects your WoW _forever_\Screenshots folder, saves
    config.json next to the exe (contains your webhook secret -- treat
-   it like a password), sends a test ping to Discord, then keeps
-   watching. Leave this window/program running while you play.
+   it like a password), sends a test ping to Discord, then opens its
+   window and keeps watching. Leave it running while you play.
 3. In WoW, type /fbgn test to verify end-to-end.
+
+Window and tray:
+   Minimising hides the window in the tray. The first time you click X it
+   asks whether to do the same or quit. Right-click the tray icon for
+   "Start with Windows" (off). A red dot on the icon means something needs
+   a look. The log is companion.log.
 
 Optional -- Pico OLED display:
    Set up the Pico with README.md and wiring.md from pico-display-v*.zip,
@@ -33,7 +39,8 @@ Optional -- phone push through ntfy:
    Check it with --test-ntfy.
 
 Manual config: copy config.example.json to config.json and edit instead.
-Flags: --status (summary, webhook obfuscated), --test-discord,
+Flags: --window, --tray, --version,
+--status (summary, webhook obfuscated), --test-discord,
 --test-pico, --test-tablet, --test-ntfy, --dry-run, --once, --self-test, --config <path>.
 
 Notes:

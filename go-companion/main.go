@@ -11,6 +11,7 @@
 // Usage:
 //
 //	forever-bg-notifier-companion              watch forever (first-run setup if unconfigured)
+//	forever-bg-notifier-companion --tray       same, hidden in the tray (Windows)
 //	forever-bg-notifier-companion --status     print config/status summary and exit
 //	forever-bg-notifier-companion --test-discord
 //	forever-bg-notifier-companion --self-test
@@ -35,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -63,6 +65,16 @@ type Config struct {
 	linkStatus map[string]string // by name: pico, tablet, ntfy
 	lastEvent  string
 	lastDetail string
+
+	// For the window; also guarded by mu.
+	discord    string // "", "posted" or "failed"
+	lastPop    string
+	lastSignal time.Time
+	alerted    map[string]bool // signal files the user was told about
+
+	pending atomic.Int32             // deliveries under way
+	scan    sync.Mutex               // held while scanning; an update holds it to pause
+	alert   func(title, text string) // shows a Windows notification, or nil
 }
 
 func boolVal(p *bool, def bool) bool {
@@ -562,8 +574,12 @@ func scanOnce(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool) {
 // is guarded by cfg.mu. limit caps the display and ntfy retries (0 =
 // until the pop ends).
 func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, limit time.Duration, wg *sync.WaitGroup) {
+	cfg.scan.Lock()
+	defer cfg.scan.Unlock()
 	if cfg.shotsDir != shotsDir {
+		cfg.mu.Lock()
 		cfg.shotsDir = shotsDir
+		cfg.mu.Unlock()
 	}
 	// claim marks key as handled; false when it already was.
 	claim := func(key string) bool {
@@ -609,6 +625,7 @@ func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, 
 		adjustExpires(payload, p)
 		fmt.Printf("[%s] signal in %s: %s %s (%s)\n", time.Now().Format("15:04:05"), filepath.Base(p),
 			strField(payload, "type"), strField(payload, "map"), strField(payload, "char"))
+		noteSignal(cfg, payload)
 		if dryRun {
 			_, effUID := discordConfig(cfg)
 			raw, _ := json.Marshal(buildDiscordBody(payload, effUID, cfg))
@@ -628,8 +645,10 @@ func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, 
 				return
 			}
 			wg.Add(1)
+			cfg.pending.Add(1)
 			go func() {
 				defer wg.Done()
+				defer cfg.pending.Add(-1)
 				if err := send(); err != nil {
 					errorf("%s: %s not delivered: %v", name, strField(payload, "map"), err)
 					setLinkStatus(cfg, name, "failed")
@@ -646,8 +665,10 @@ func startScan(cfg *Config, shotsDir string, seen map[string]bool, dryRun bool, 
 			push("ntfy", func() error { return sendNtfy(cfg, payload, limit) })
 		}
 		wg.Add(1)
+		cfg.pending.Add(1)
 		go func() {
 			defer wg.Done()
+			defer cfg.pending.Add(-1)
 			if postSignal(cfg, p, payload) {
 				cfg.mu.Lock()
 				delete(seen, key)
@@ -678,6 +699,10 @@ func postSignal(cfg *Config, p string, payload map[string]any) (again bool) {
 		if posted {
 			event = "posted"
 		}
+	}
+	noteDiscord(cfg, posted)
+	if !posted {
+		alertOnce(cfg, p, payload)
 	}
 	writeStatus(cfg, event, detail)
 	stamp := time.Now().Format("15:04:05")
@@ -972,14 +997,29 @@ func run(args []string) int {
 	statusFlag := fs.Bool("status", false, "print config/status summary and exit")
 	selfTestFlag := fs.Bool("self-test", false, "run the encode/decode fixture test and exit")
 	onceFlag := fs.Bool("once", false, "one scan pass and exit")
+	versionFlag := fs.Bool("version", false, "print the version and exit")
+	windowFlag := fs.Bool("window", false, "open the window, also from a terminal (Windows)")
+	trayFlag := fs.Bool("tray", false, "start hidden in the tray (Windows)")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *versionFlag {
+		fmt.Println(companionVersion)
+		return 0
 	}
 	if *selfTestFlag {
 		return selfTest()
 	}
 	cfgPath := defaultConfigPath(*configFlag)
 	cfg, err := loadConfig(cfgPath)
+	task := *statusFlag || *testDiscordFlag || *testPicoFlag || *testTabletFlag || *testNtfyFlag || *onceFlag
+	if !task && wantsWindow(*windowFlag, *trayFlag) {
+		if werr := runApp(newApp(cfg, err, cfgPath, *configFlag+os.Getenv("FBN_CONFIG") != "", *dryRunFlag, *trayFlag)); werr != nil {
+			errorf("%v", werr)
+			return 1
+		}
+		return 0
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -1046,15 +1086,25 @@ func run(args []string) int {
 		}
 	}
 
-	shotsDir := findScreenshotsDir(cfg)
-	if shotsDir == "" {
-		fmt.Fprintln(os.Stderr, "Could not find the WoW Forever Screenshots folder.")
-		fmt.Fprintln(os.Stderr, "Set screenshots_dir in config.json to e.g.")
-		fmt.Fprintln(os.Stderr, `  Windows: C:\Program Files (x86)\World of Warcraft\_forever_\Screenshots`)
-		fmt.Fprintln(os.Stderr, "  WSL:     /mnt/c/Program Files (x86)/World of Warcraft/_forever_/Screenshots")
+	if err := watch(cfg, dryRun, *onceFlag); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
+	return 0
+}
+
+// watch handles signals until the program ends, or once.
+func watch(cfg *Config, dryRun, once bool) error {
+	shotsDir := findScreenshotsDir(cfg)
+	if shotsDir == "" {
+		return errors.New("Could not find the WoW Forever Screenshots folder.\n" +
+			"Set screenshots_dir in config.json to e.g.\n" +
+			`  Windows: C:\Program Files (x86)\World of Warcraft\_forever_\Screenshots` + "\n" +
+			"  WSL:     /mnt/c/Program Files (x86)/World of Warcraft/_forever_/Screenshots")
+	}
+	cfg.mu.Lock()
 	cfg.shotsDir = shotsDir
+	cfg.mu.Unlock()
 	if !dryRun {
 		if ok, reason, _, _ := validateWebhook(cfg.WebhookURL); !ok {
 			warnf("config webhook_url: %s (%s). Continuing anyway; fix webhook_url in config.json for pings to post.",
@@ -1077,7 +1127,7 @@ func run(args []string) int {
 	if dryRun {
 		mode = "DRY RUN"
 	}
-	fmt.Printf("Watching %s every %gs (%s). Ctrl-C to stop.\n", shotsDir, poll, mode)
+	fmt.Printf("Watching %s every %gs (%s).\n", shotsDir, poll, mode)
 	fmt.Printf("webhook: %s | mention_user_id: %s\n", obfuscateWebhook(cfg.WebhookURL),
 		valueOr(cfg.MentionUserID, "(not set)"))
 	for _, d := range displays(cfg) {
@@ -1096,9 +1146,9 @@ func run(args []string) int {
 		os.Exit(0)
 	}()
 
-	if *onceFlag {
+	if once {
 		scanOnce(cfg, shotsDir, seen, dryRun)
-		return 0
+		return nil
 	}
 	if !dryRun {
 		for _, d := range displays(cfg) {

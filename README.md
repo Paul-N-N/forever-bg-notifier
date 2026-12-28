@@ -48,6 +48,7 @@ The companion runs on the same PC as the game:
   run it walks you through setup: paste your Discord webhook URL and user
   ID, it auto-detects your `_forever_\Screenshots` folder, writes
   `config.json` next to the exe, sends a test ping, then starts watching.
+  See [The window and tray icon](#the-window-and-tray-icon) for the rest.
 
   > **⚠️ Windows SmartScreen warning (expected):** the exe is unsigned
   > (`Publisher: Unknown publisher`), so Defender SmartScreen may block its
@@ -61,6 +62,22 @@ Running the companion from WSL or Linux works too, but there is no
 prebuilt binary: build it from source as above. (The Python companion was
 dropped after v1.0.0; it's still in that release if you need it. The Go
 one reads the same `config.json`.)
+
+### The window and tray icon
+
+On Windows the companion shows a small window with the last pop, the state of
+Discord and your displays, and the log. Minimising hides it in the tray; the
+first time you click X it asks whether to do the same or quit. Right-click the
+tray icon for:
+
+- **Start with Windows:** off until you tick it. It remembers where the exe is,
+  so tick it again if you move the folder.
+- **X hides to tray**, **Send test**, **Quit**.
+
+The red dot on the icon means something needs a look: open the window. The log
+is also in `companion.log` next to `config.json`. Changes to `config.json` need
+a restart. Started from a terminal, the companion stays there instead; `--window` or `--tray`
+overrides that.
 
 ### Configuration
 
@@ -131,7 +148,8 @@ below drive the same settings:
 | `/fbgn debug` | Toggle verbose queue-status logging (for troubleshooting) |
 | `/fbgn config` | Open the settings panel |
 
-Companion flags: `--dry-run` (decode + log; nothing is posted or
+Companion flags: `--window` / `--tray` (open the window, or start hidden in
+the tray; Windows), `--version`, `--dry-run` (decode + log; nothing is posted or
 deleted), `--once` (post any signal from the last 2 minutes, then exit), `--self-test` (codec round-trip check),
 `--test-discord`, `--test-pico`, `--test-tablet`, `--test-ntfy` (one test to that
 receiver only), `--status` (config summary with obfuscated webhook +

@@ -1,0 +1,7 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": { "0000": ["icon.png"] },
+    "BAD": { "0000": ["alert.png"] }
+  },
+  "RT_MANIFEST": { "#1": { "0409": "app.manifest" } }
+}

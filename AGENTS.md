@@ -10,6 +10,8 @@ webhook @mention.
 - Codec self-test: `cd go-companion && go run . --self-test`
 - Pico host tests: `python3 pico/tests/test_pico.py && python3 pico/tests/test_net.py`
 - Build Windows exe: `cd go-companion && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o forever-bg-notifier-companion.exe .`
+- Icon and manifest (only after changing `go-companion/winres/`; commit the
+  result): `cd go-companion && go run github.com/tc-hib/go-winres@v0.3.3 make --arch amd64 --in winres/winres.json`
 - Addon deploy (local install): copy `ForeverBGNotifier/` into
   `<WoW>/_forever_/Interface/AddOns/` — live-install step, ask first
 
@@ -29,7 +31,11 @@ windowed and fullscreen).
 - `ForeverBGNotifier/` — addon (Core.lua: detection + strip encoding,
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
-  strip codec, display.go: Pico and tablet display link, ntfy.go: phone push), `testdata/` fixtures, `QUICKSTART.txt`
+  strip codec, display.go: Pico and tablet display link, ntfy.go: phone push,
+  window.go: what the window shows), `testdata/` fixtures, `QUICKSTART.txt`.
+  `app.go`, `app_windows.go`, `update.go` and their tests are the same files in
+  desk-companion: change both. After changing `app_windows.go`, also run
+  `GOOS=windows go test -c` and the result on Windows, and try the window
 - `pico/` — Pico W (RP2040 + ESP8285 clone) MicroPython firmware (main.py HTTP server, lib/
   display+state+http logic, wiring.md, secrets.example.json)
 - `assets/` — screenshots used in README

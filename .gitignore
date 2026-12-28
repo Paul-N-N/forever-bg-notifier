@@ -1,5 +1,7 @@
 **/config.json
 **/status.json
+**/settings.json
+*.log
 __pycache__/
 *.pyc
 .venv/
