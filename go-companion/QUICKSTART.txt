@@ -18,8 +18,9 @@ Forever BG Notifier -- companion quickstart
 Window and tray:
    Minimising hides the window in the tray. The first time you click X it
    asks whether to do the same or quit. Right-click the tray icon for
-   "Start with Windows" (off). A red dot on the icon means something needs
-   a look. The log is companion.log.
+   "Start with Windows" (off), "Update automatically" (on: once a day from
+   the GitHub releases) and "Check for updates". A red dot on the icon
+   means something needs a look. The log is companion.log.
 
 Optional -- Pico OLED display:
    Set up the Pico with README.md and wiring.md from pico-display-v*.zip,

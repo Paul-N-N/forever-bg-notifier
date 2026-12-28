@@ -72,7 +72,11 @@ tray icon for:
 
 - **Start with Windows:** off until you tick it. It remembers where the exe is,
   so tick it again if you move the folder.
-- **X hides to tray**, **Send test**, **Quit**.
+- **Update automatically:** on. The companion looks for a new release here on
+  GitHub once a day, checks the download against `SHA256SUMS`, and restarts
+  itself when no pop is going on. If the new version doesn't start, the old one
+  comes back. The addon and the Pico are not updated this way.
+- **Check for updates**, **X hides to tray**, **Send test**, **Quit**.
 
 The red dot on the icon means something needs a look: open the window. The log
 is also in `companion.log` next to `config.json`. Changes to `config.json` need

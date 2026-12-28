@@ -41,8 +41,8 @@ player's own screenshots are never touched or uploaded.
   `delete_after_post` off, a restart inside the 2 minutes can ping twice
 - Older leftover signals are deleted at startup without posting (newest
   20 per start), unless `delete_after_post` is off
-- On Windows the companion has a small window and a tray icon
-  (see "Window and tray" below)
+- On Windows the companion has a small window and a tray icon, and keeps
+  itself up to date (see "Window and tray" and "Updates" below)
 - `--once` does the same startup handling and a single scan, then exits;
   `--dry-run` decodes and logs but never posts or deletes
 - Config via local `config.json` (webhook URL, mention user ID,
@@ -185,7 +185,7 @@ without flags it stays there and logs as before; `--window` and `--tray`
 - **X** asks once whether to keep running in the tray or quit, and remembers it.
 - **Tray icon:** a click opens the window. The menu has `Open`, `Send test`,
   `X hides to tray`, `Start with Windows` (off until ticked; a per-user `Run`
-  entry with `--tray`), `Quit`.
+  entry with `--tray`), `Update automatically`, `Check for updates`, `Quit`.
   The icon gets a red dot while a receiver is failing or startup failed.
 - **Notification:** one per signal that could not be posted to Discord, at the
   first failure. None for normal pops.
@@ -200,6 +200,25 @@ Windows calls come from Go's standard library: no UI framework, no web view,
 no open port. The exe stays a console program so the flags work in a terminal;
 its manifest stops the console appearing on Windows 11 24H2 and later. Older
 versions show one briefly.
+
+## Updates (Windows, window mode only)
+- Checked a minute after the start and then daily, from this project's
+  latest public GitHub release. Nothing about the user is sent. On by default.
+  Off means no checks except `Check for updates`, which then asks first.
+- Only a higher version is installed; never a pre-release or a downgrade.
+- `companion-windows-amd64.zip` is downloaded over HTTPS and must match
+  `SHA256SUMS`. That proves the download is intact and comes from the
+  release, not who built it: the exe is unsigned.
+- The new exe must answer `--version` with the release's version. A tag must
+  therefore match `companionVersion`; the release workflow checks that.
+- It waits until no delivery is running and 2 minutes have passed since the
+  last signal, then swaps the exe and starts it, hidden or open as before. A
+  pop during the restart is posted by the new one, which handles signals up to
+  2 minutes old.
+- If the new exe ends, or doesn't report within 30 s that it runs, the old one
+  is put back and carries on, that version is skipped, and a notification says
+  so. `Check for updates` tries it again. The previous exe stays as `*.old.exe`.
+- The addon and the Pico firmware are not updated.
 
 ## Stack
 WoW addon in Lua (Interface 16001); Go companion (stdlib only, Windows

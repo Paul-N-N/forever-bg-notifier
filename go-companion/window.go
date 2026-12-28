@@ -30,6 +30,7 @@ func newApp(cfg *Config, cfgErr error, path string, pathGiven, dryRun, tray bool
 		config:  path,
 		logName: "companion.log",
 		tray:    tray,
+		from:    newUpdateSource(),
 	}
 	if pathGiven {
 		a.args = append(a.args, "--config", path)

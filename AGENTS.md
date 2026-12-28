@@ -17,7 +17,9 @@ webhook @mention.
 
 ## Versions
 Before tagging, set the same version in `ForeverBGNotifier.toc`,
-`companionVersion` (go-companion/main.go) and `VERSION` (pico/main.py).
+`companionVersion` (go-companion/main.go) and `VERSION` (pico/main.py). The
+release workflow refuses a tag that differs from `companionVersion`: installed
+companions update themselves from the latest release.
 
 ## Testing
 All suites must pass before declaring done: Go unit tests (fixtures incl.
@@ -32,7 +34,7 @@ windowed and fullscreen).
   Options.lua: settings panel, Media/)
 - `go-companion/` — Go companion (main.go: watcher/Discord, codec.go:
   strip codec, display.go: Pico and tablet display link, ntfy.go: phone push,
-  window.go: what the window shows), `testdata/` fixtures, `QUICKSTART.txt`.
+  window.go: what the window shows, update_source.go: GitHub releases), `testdata/` fixtures, `QUICKSTART.txt`.
   `app.go`, `app_windows.go`, `update.go` and their tests are the same files in
   desk-companion: change both. After changing `app_windows.go`, also run
   `GOOS=windows go test -c` and the result on Windows, and try the window

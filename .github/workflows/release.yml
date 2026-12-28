@@ -15,6 +15,11 @@ jobs:
         with:
           go-version: "1.22"
 
+      # Companions update themselves and would download it again and again.
+      - name: The tag must match the companion's version
+        shell: bash
+        run: tr -d '\r' < go-companion/main.go | grep -x "const companionVersion = \"${GITHUB_REF_NAME#v}\""
+
       - name: Test Go companion
         working-directory: go-companion
         run: go test ./...
